@@ -3,7 +3,20 @@
    Nothing here is customer data.
    In the mockup session, projects may gain changeLog (D46) and doneChecklist (F07); see app.js helpers. */
 window.MOCK = {
-  meta: { today: "2026-12-10", note: "Mockup for the Thu 10 Dec standup. Projects, PICs and dates from the Technical Update sheet; tickets and a few cards are made up. Nothing is saved.", planningRead: "copied on 7 Dec", defaultViewer: "daniell" },
+  meta: {
+    today: "2026-12-10",
+    note: "Mockup for the Thu 10 Dec standup. Projects, PICs and dates from the Technical Update sheet; tickets and a few cards are made up. Nothing is saved.",
+    planningRead: "copied on 7 Dec",
+    defaultViewer: "daniell",
+    jiraSyncDemo: {
+      steps: [
+        { cardId: "t1", jiraStatus: "KIV", label: "Jira sync: SLN-1801 set to KIV" },
+        { cardId: "t1", jiraStatus: "Backlog", label: "Jira sync: SLN-1801 back to Backlog" },
+        { cardId: "t1", jiraStatus: "Dropped", label: "Jira sync: SLN-1801 dropped" },
+        { cardId: "t1", jiraStatus: "Backlog", label: "Jira sync: SLN-1801 reopened" }
+      ]
+    }
+  },
   settings: { wipLimit: 3, stuckDays: 7, liveDropDays: 7 },
   users: [
     { id: "daniell", name: "Daniell", initials: "DL", role: "lead" },
@@ -14,7 +27,8 @@ window.MOCK = {
     { id: "albert", name: "Albert", initials: "AL", role: "dev" },
     { id: "chew", name: "Chew", initials: "CH", role: "dev" },
     { id: "hamidi", name: "Hamidi", initials: "HA", role: "dev" },
-    { id: "faith", name: "Faith", initials: "FA", role: "dev" }
+    { id: "faith", name: "Faith", initials: "FA", role: "dev" },
+    { id: "jira", name: "Jira", initials: "JR", role: "dev" }
   ],
   systems: [
     { id: "sys-medidrop", name: "MediDrop", projectId: "medidrop" },

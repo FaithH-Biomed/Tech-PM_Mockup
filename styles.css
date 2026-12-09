@@ -193,6 +193,22 @@ button, select, input, textarea { font: inherit; color: inherit; }
 }
 .tq-systems h2,
 .tq-section h2 { font-size: 18px; margin: 16px 0 8px; }
+.tq-ticket-list { list-style: none; padding: 0; margin: 0; }
+.tq-ticket-list li { margin: 0 0 6px; }
+.tq-ticket {
+  display: block;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+.tq-ticket:hover { background: var(--wash); border-color: var(--ink-soft); }
+.tq-ticket .badge.urgent { margin-left: 6px; vertical-align: middle; font-size: 11px; }
 .tbc {
   display: inline-block;
   font-size: 11px;

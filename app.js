@@ -36,6 +36,14 @@
     "Live": "Went live. Shown for 7 days, then dropped from the board (7 days: to confirm at the 17 Dec retro)."
   };
 
+  // Jira status → board stage on sync (F04). KIV and Dropped are queue-only, not mapped here.
+  var JIRA_STATUS_STAGE = {
+    "Backlog": "To do",
+    "In Review": "Pending Testing",
+    "In Progress": "Working on",
+    "Work in progress": "Working on"
+  };
+
   // ---------- State ----------
 
   var ORIGINAL = JSON.parse(JSON.stringify(window.MOCK));
@@ -49,12 +57,15 @@
     tlPic: "",
     dragId: null,
     projectId: "",
-    projectReturn: "board"
+    projectReturn: "board",
+    jiraSyncStep: 0,
+    drawerCardId: ""
   };
 
   function reset() {
     S = JSON.parse(JSON.stringify(ORIGINAL));
     if (!ui.viewer) ui.viewer = S.meta.defaultViewer || leadId();
+    ui.jiraSyncStep = 0;
   }
 
   // ---------- Helpers ----------
@@ -89,7 +100,8 @@
   // Everyone who owns and works cards. Daniell is included: he develops as well as leading,
   // so he has a By person row and the same soft limit (D43). On the board every dev can do
   // the same things (D44 to D47); only team settings are his, and they aren't mocked (D49).
-  function people() { return S.users.slice(); }
+  // Synthetic Jira user (F04 activity) is not a dev on the board (F08).
+  function people() { return S.users.filter(function (u) { return u.id !== "jira"; }); }
   function project(id) { return S.projects.find(function (p) { return p.id === id; }); }
   function system(id) { return (S.systems || []).find(function (s) { return s.id === id; }); }
   function card(id) { return S.cards.find(function (c) { return c.id === id; }); }
@@ -1016,6 +1028,7 @@
       '<button type="button" data-group="person" aria-pressed="' + ui.byPerson + '">By person</button></div>' +
       '<label>Dev <select id="dev-filter">' + devOpts + "</select></label>" +
       '<button type="button" class="btn btn-ghost" id="new-project">New project</button>' +
+      '<button type="button" class="btn btn-ghost simulate-jira-sync" id="simulate-jira-sync" title="Mockup only: cycles sample Jira status changes on demo tickets (F04).">Simulate Jira sync</button>' +
       '<span class="note">Stuck after ' + S.settings.stuckDays + ' days in a stage <span class="tbc">7 days: to confirm</span></span>' +
       "</div>" +
       '<div class="board-wrap">' + boardHTML() + "</div>";
@@ -1151,12 +1164,15 @@
   function openCard(id) {
     var c = card(id);
     if (!c) return;
+    ui.drawerCardId = id;
     var p = project(c.projectId);
     var sys = system(c.systemId);
 
     var projField;
+    var jiraStatusField = "";
     if (c.kind === "ticket") {
       projField = '<div class="field"><span>System</span><div class="ro">' + esc(sys ? sys.name : "Unlinked") + "</div></div>";
+      jiraStatusField = '<div class="field"><span>Jira status</span><div class="ro">' + esc(c.jiraStatus) + "</div></div>";
     } else {
       var opts = (c.urgent ? '<option value="">No project</option>' : "") +
         S.projects.filter(pickerProject).map(function (x) {
@@ -1234,6 +1250,7 @@
       esc(c.kind === "ticket" ? "Ticket" : "Task") + "</div></header>" +
       '<div class="body">' +
       projField +
+      jiraStatusField +
       '<label class="field"><span>Stage</span><select id="f-stage">' + stageOpts + "</select></label>" +
       ownerHelpersField +
       dateField +
@@ -1398,7 +1415,10 @@
     });
   }
 
-  function closeDrawer() { $("#drawer-root").innerHTML = ""; }
+  function closeDrawer() {
+    $("#drawer-root").innerHTML = "";
+    ui.drawerCardId = "";
+  }
 
   // ---------- Timeline (F14) ----------
 
@@ -1565,6 +1585,52 @@
     return key(a) - key(b);
   }
 
+  // ---------- Jira sync (mockup demo, F04, D40) ----------
+
+  function logJira(c, text) {
+    c.activity = c.activity || [];
+    c.activity.unshift({ when: S.meta.today, who: "jira", text: text });
+  }
+
+  function applyJiraPickupRules(c, nextStatus) {
+    if (nextStatus === "KIV" || nextStatus === "Backlog" || nextStatus === "Dropped") c.pickedUp = false;
+  }
+
+  function applyJiraStageFromStatus(c) {
+    var stage = JIRA_STATUS_STAGE[c.jiraStatus];
+    if (!stage || stage === c.stage) return;
+    c.stage = stage;
+    c.enteredStage = S.meta.today;
+  }
+
+  function applyJiraStatus(c, nextStatus, label) {
+    if (c.kind !== "ticket") return;
+    c.jiraStatus = nextStatus;
+    applyJiraPickupRules(c, nextStatus);
+    applyJiraStageFromStatus(c);
+    logJira(c, label || ("Status → " + nextStatus));
+  }
+
+  function simulateJiraSync() {
+    var demo = S.meta && S.meta.jiraSyncDemo;
+    var steps = demo && demo.steps;
+    if (!steps || !steps.length) {
+      toast("No Jira sync demo steps in the sample data.");
+      return;
+    }
+    var step = steps[ui.jiraSyncStep % steps.length];
+    var c = card(step.cardId);
+    if (!c || c.kind !== "ticket") {
+      toast("Sync demo ticket isn’t in the mockup data.");
+      return;
+    }
+    applyJiraStatus(c, step.jiraStatus, step.label);
+    ui.jiraSyncStep++;
+    if (ui.drawerCardId === c.id) closeDrawer();
+    toast(step.label);
+    render();
+  }
+
   // ---------- Tickets queue (F05) ----------
 
   // Queue section from Jira status (F05, D30); picked-up tickets show under Picked up.
@@ -1588,9 +1654,11 @@
 
     function ticketList(items) {
       if (!items.length) return '<p class="hint">None in the sample data.</p>';
-      return "<ul>" + items.map(function (c) {
+      return '<ul class="tq-ticket-list">' + items.map(function (c) {
         var key = c.jiraKey ? ' <span class="key" data-jira-key="' + esc(c.jiraKey) + '">' + esc(c.jiraKey) + "</span>" : "";
-        return "<li>" + esc(c.title) + key + "</li>";
+        var urg = c.urgent ? ' <span class="badge urgent">Urgent</span>' : "";
+        return '<li><button type="button" class="tq-ticket" data-card="' + esc(c.id) + '">' +
+          esc(c.title) + urg + key + "</button></li>";
       }).join("") + "</ul>";
     }
 
@@ -1600,6 +1668,7 @@
 
     $("#screen").innerHTML =
       '<div class="toolbar"><h1>Tickets queue</h1>' +
+      '<button type="button" class="btn btn-ghost simulate-jira-sync" title="Mockup only: cycles sample Jira status changes on demo tickets (F04).">Simulate Jira sync</button>' +
       '<p class="note">Jira sync and pick-up are explained out loud in the review. This screen lists sample tickets only.</p></div>' +
       '<section class="tq-systems"><h2>Systems</h2><p class="hint">Open the linked project page (F16). Owner and backup owner come with the full queue (F05).</p><ul>' +
       systems + "</ul></section>" +
@@ -1723,7 +1792,7 @@
     reset();
     $("#mock-note").textContent = S.meta.note;
     var sel = $("#viewer");
-    sel.innerHTML = S.users.map(function (u) {
+    sel.innerHTML = S.users.filter(function (u) { return u.id !== "jira"; }).map(function (u) {
       return '<option value="' + esc(u.id) + '">' + esc(u.name) + (u.role === "lead" ? " (Lead)" : "") + "</option>";
     }).join("");
     sel.value = ui.viewer;
@@ -1747,6 +1816,16 @@
       toast("Back to the starting data.");
     });
     document.addEventListener("click", function (e) {
+      if (e.target.closest(".simulate-jira-sync")) {
+        e.preventDefault();
+        simulateJiraSync();
+        return;
+      }
+      var tqEl = e.target.closest(".tq-ticket[data-card]");
+      if (tqEl && !e.target.closest(".key[data-jira-key]")) {
+        openCard(tqEl.getAttribute("data-card"));
+        return;
+      }
       var openEl = e.target.closest("[data-open-project]");
       if (openEl) {
         e.preventDefault();
@@ -1765,6 +1844,42 @@
       toast(key + ": open this ticket in Jira yourself. Write-back isn't connected in the mockup.");
     });
     render();
+  }
+
+  // ?verify=1 only: guard probes for empty Jira demo steps and invalid demo card ids (automated gate, not review).
+  if (/[?&]verify=1(?:&|$)/.test(location.search)) {
+    window.__mockupVerify = window.__mockupVerify || { errors: [] };
+    window.__mockupVerify.runJiraSyncGuardProbes = function () {
+      var results = [];
+      function toastText() {
+        var el = document.querySelector("#toasts .toast");
+        return el ? el.textContent : "";
+      }
+      function clearToasts() {
+        var root = $("#toasts");
+        while (root.firstChild) root.removeChild(root.firstChild);
+      }
+
+      reset();
+      clearToasts();
+      var savedDemo = S.meta.jiraSyncDemo;
+      S.meta.jiraSyncDemo = { steps: [] };
+      ui.jiraSyncStep = 3;
+      simulateJiraSync();
+      results.push({ id: "empty-steps", step: ui.jiraSyncStep, toast: toastText() });
+      S.meta.jiraSyncDemo = savedDemo;
+
+      reset();
+      clearToasts();
+      S.meta.jiraSyncDemo = { steps: [{ cardId: "bad-id", jiraStatus: "KIV", label: "x" }] };
+      ui.jiraSyncStep = 0;
+      simulateJiraSync();
+      results.push({ id: "bad-card", step: ui.jiraSyncStep, toast: toastText() });
+
+      reset();
+      clearToasts();
+      return results;
+    };
   }
 
   init();

@@ -34,6 +34,19 @@
   <dialog id="dialog"></dialog>
   <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
+  <script>
+  // ?verify=1: collect uncaught errors for the automated mockup gate (not used in review).
+  (function () {
+    if (!/[?&]verify=1(?:&|$)/.test(location.search)) return;
+    window.__mockupVerify = { errors: [] };
+    window.addEventListener("error", function (e) {
+      window.__mockupVerify.errors.push(e.message || String(e.error));
+    });
+    window.addEventListener("unhandledrejection", function (e) {
+      window.__mockupVerify.errors.push(String(e.reason));
+    });
+  })();
+  </script>
   <script src="data.js"></script>
   <script src="app.js"></script>
 </body>

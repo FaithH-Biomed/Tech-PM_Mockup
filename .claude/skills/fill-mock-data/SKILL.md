@@ -33,7 +33,7 @@ Stop and report, without changing anything, if any of these fail:
 4. People: map every PIC and owner to a `users` id. Report any name that matches no user, any name that looks like a second spelling of a user, and any placeholder such as "TBD". Don't invent users; ask.
 5. Tickets: the sheet has no Jira tickets. Write the few the scenarios need by hand, with neutral summaries.
 6. Sensitive text: from the sheet's weekly updates, leave out links, email addresses and anything about customers' personal details. Shorten long update text to a card title. List what you left out or reworded (the project and column, not the text).
-7. Keep the scenario cards the task list depends on (MediDrop's mockup in Pending Review for over a week, Wei Jian's SLN ticket, Adam with three cards in Working on, Stock Take (Old) with one unticked checklist item). If the real data breaks one, for example because the item already moved on in the sheet, keep or adapt the sample card and say so.
+7. Keep the scenario cards the task list depends on (MediDrop's mockup in Pending Review for over a week, Wei Jian's SLN ticket, Adam with three cards in Working on, Stock Take (Old) with one unticked checklist item, and a production fault that isn't flagged urgent yet, for a dev other than Daniell to flag: a task in a Maintenance row, such as Field Force Hub, with a neutral title). If the real data breaks one, for example because the item already moved on in the sheet, keep or adapt the sample card and say so.
 8. Keep `meta.today` on the review date unless the user gives another.
 
 ## Checks

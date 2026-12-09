@@ -63,6 +63,8 @@ The mockup shows each with its default, marked "to confirm".
 - Whether helpers on a shared card count toward their own limit, or only the owner (F03)
 - Whether Working on cards in the Maintenance area count toward the limit (F03)
 - "Owner accepted" as the UAT item for projects with no UAT (F07)
+- The urgent policy: what counts as urgent, and how many cards can sit in the Urgent row at once (F01, D44). Until it's written, any dev can flag urgent, to confirm with Daniell.
+- "The PIC moves the project" as the team's norm, stated in the stage info icon, now that any dev can (F02, D46)
 
 The soft limit of 3 itself is decided (D04).
 

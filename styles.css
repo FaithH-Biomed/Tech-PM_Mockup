@@ -219,6 +219,49 @@ button, select, input, textarea { font: inherit; color: inherit; }
   white-space: nowrap;
 }
 
+/* My work (F15) */
+
+.my-work-toolbar {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+}
+.my-work-toolbar .counter { margin-left: 4px; }
+.my-work-readonly { margin: 0 16px 8px; }
+.my-work-wrap,
+.my-work-helpers .my-work-board {
+  overflow: auto;
+  max-height: calc(50vh - 80px);
+  margin: 0 16px 16px;
+  border: 1px solid var(--grid-strong);
+  background: #fff;
+}
+.my-work-helpers {
+  margin: 0 16px 24px;
+}
+.my-work-helpers h2 {
+  font-family: var(--head-font);
+  font-size: 18px;
+  margin: 0 0 8px;
+}
+.my-work-board.board {
+  grid-template-columns: repeat(6, minmax(var(--col-min), 1fr));
+  min-width: calc(6 * var(--col-min));
+}
+.todo-insert {
+  min-height: 10px;
+  margin: 2px 0;
+  border-radius: 3px;
+}
+.todo-insert-active {
+  background: var(--accent-soft, #d4ebe8);
+  min-height: 14px;
+  outline: 1px dashed var(--accent, #2a7a6f);
+}
+.card.helper {
+  border-left: 3px solid var(--ink-soft);
+}
+
 /* Board grid */
 
 .board-wrap {

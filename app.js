@@ -1,4 +1,4 @@
-/* Tech-PM mockup: Team board (F01), Standup view (F11, partial), Timeline (F14), Tickets queue (F05),
+/* Tech-PM mockup: Team board (F01), My work (F15), Standup view (F11, partial), Timeline (F14), Tickets queue (F05),
    Project page (F16, partial) and project controls (F02, F07; D45, D46).
    Plain JavaScript, no build step (D42). All data comes from data.js.
    Nothing is saved: "Reset the mockup" goes back to data.js. */
@@ -12,7 +12,7 @@
   var PENDING = ["Pending Review", "Pending Testing", "Pending Deploy"];
   var COUNTED_FOR_STUCK = ["Working on", "Pending Review", "Pending Testing", "Pending Deploy"];
   var BUILD_STAGES = ["Development", "Pilot", "UAT", "Live"];
-  var TOP_NAV_SCREENS = ["board", "timeline", "standup", "tickets"];
+  var TOP_NAV_SCREENS = ["board", "timeline", "my-work", "standup", "tickets"];
   var PROJECT_STAGES = ["Pending Handshake", "Development", "Pilot", "UAT", "Live", "Completed"];
   var PROJECT_STAGE_NORM = "The PIC usually moves their own project (to confirm at the 17 Dec retro).";
   var PROJECT_STAGE_INFO = {
@@ -59,7 +59,8 @@
     projectId: "",
     projectReturn: "board",
     jiraSyncStep: 0,
-    drawerCardId: ""
+    drawerCardId: "",
+    myWorkDev: ""
   };
 
   function reset() {
@@ -164,6 +165,57 @@
   function counterClass(n) {
     var lim = S.settings.wipLimit;
     return n > lim ? "over" : n === lim ? "at" : "";
+  }
+
+  // My work lists (F15): owned cards and helper cards, not filtered by onBoard (F01).
+  function myWorkSubject() {
+    return ui.myWorkDev || ui.viewer;
+  }
+
+  function cardsOwnedByMyWork(uid) {
+    return S.cards.filter(function (c) { return c.owner === uid; });
+  }
+
+  function cardsHelpingMyWork(uid) {
+    return S.cards.filter(function (c) {
+      return c.owner !== uid && (c.helpers || []).indexOf(uid) !== -1;
+    });
+  }
+
+  function sortMyWorkColumn(cards, stage) {
+    return cards.slice().sort(function (a, b) {
+      if (stage === "To do") return (a.order || 0) - (b.order || 0);
+      var d = (a.order || 0) - (b.order || 0);
+      if (d !== 0) return d;
+      return a.title < b.title ? -1 : a.title > b.title ? 1 : 0;
+    });
+  }
+
+  // To-do order is one sequence per owner across all their To-do cards (F01, F15).
+  function reorderTodo(ownerId, draggedId, beforeId) {
+    if (ownerId !== ui.viewer) return false;
+    var list = S.cards.filter(function (c) {
+      return c.owner === ownerId && c.stage === "To do";
+    });
+    list.sort(function (a, b) {
+      var d = (a.order || 0) - (b.order || 0);
+      if (d !== 0) return d;
+      return a.id < b.id ? -1 : 1;
+    });
+    var fromIdx = -1;
+    var i;
+    for (i = 0; i < list.length; i++) {
+      if (list[i].id === draggedId) { fromIdx = i; break; }
+    }
+    if (fromIdx === -1) return false;
+    var moved = list.splice(fromIdx, 1)[0];
+    var toIdx = beforeId
+      ? list.findIndex(function (c) { return c.id === beforeId; })
+      : list.length;
+    if (toIdx < 0) toIdx = list.length;
+    list.splice(toIdx, 0, moved);
+    for (i = 0; i < list.length; i++) list[i].order = i;
+    return true;
   }
 
   function log(c, text) {
@@ -847,6 +899,67 @@
     moveStage(c, stage);
   }
 
+  function handleMyWorkDrop(c, targetStage) {
+    if (targetStage === c.stage) return;
+    moveStage(c, targetStage);
+  }
+
+  function canReorderTodoCard(c, opts) {
+    opts = opts || {};
+    if (!c || c.stage !== "To do" || c.owner !== ui.viewer) return false;
+    if (opts.requireMyWorkSubject && myWorkSubject() !== ui.viewer) return false;
+    return true;
+  }
+
+  function wireTodoInserts(root, opts) {
+    if (!root) return;
+    $all(".todo-insert", root).forEach(function (ins) {
+      ins.addEventListener("dragover", function (e) {
+        var c = card(ui.dragId);
+        if (!canReorderTodoCard(c, opts)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = "move";
+        ins.classList.add("todo-insert-active");
+      });
+      ins.addEventListener("dragleave", function () { ins.classList.remove("todo-insert-active"); });
+      ins.addEventListener("drop", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        ins.classList.remove("todo-insert-active");
+        var c = card(ui.dragId);
+        if (!canReorderTodoCard(c, opts)) return;
+        var before = ins.dataset.before;
+        if (before === "") before = null;
+        if (reorderTodo(c.owner, c.id, before)) render();
+      });
+    });
+  }
+
+  function wireMyWorkStageDrop(root) {
+    if (!root) return;
+    $all(".my-work-board .cell[data-stage]", root).forEach(function (cell) {
+      cell.addEventListener("dragover", function (e) {
+        if (!ui.dragId) return;
+        var c = card(ui.dragId);
+        if (!c) return;
+        e.preventDefault();
+        var ok = cell.dataset.stage !== c.stage;
+        cell.classList.toggle("drop-ok", ok);
+        cell.classList.toggle("drop-no", !ok);
+        e.dataTransfer.dropEffect = "move";
+      });
+      cell.addEventListener("dragleave", function () { cell.classList.remove("drop-ok", "drop-no"); });
+      cell.addEventListener("drop", function (e) {
+        if (e.target.closest(".todo-insert")) return;
+        e.preventDefault();
+        cell.classList.remove("drop-ok", "drop-no");
+        var c = card(ui.dragId || e.dataTransfer.getData("text/plain"));
+        if (c) handleMyWorkDrop(c, cell.dataset.stage);
+      });
+    });
+  }
+
   // Project picker for an urgent task with no project (D26, D36)
   function pickProject(c, preselect, done) {
     var opts = S.projects.filter(function (p) {
@@ -872,13 +985,14 @@
 
   // ---------- Board ----------
 
-  function cardHTML(c) {
+  function cardHTML(c, opts) {
+    opts = opts || {};
     var p = project(c.projectId);
     var sys = system(c.systemId);
     var t = today();
     var parts = [];
     parts.push('<div class="title">' + esc(c.title) + "</div>");
-    if (ui.byPerson || c.urgent) {
+    if (ui.byPerson || c.urgent || opts.showWhere) {
       var where = p ? p.name : sys ? sys.name : c.kind === "ticket" ? "No system yet" : "No project";
       parts.push('<div class="proj">' + esc(where) + "</div>");
     }
@@ -912,8 +1026,24 @@
       who += '<span title="Helper: ' + esc(userName(h)) + '">+' + esc(user(h).initials) + "</span>";
     });
     parts.push('<div class="who">' + who + "</div>");
-    return '<button type="button" class="card" draggable="true" data-card="' + esc(c.id) + '" aria-label="' +
+    var extraCls = opts.helperCard ? " helper" : "";
+    return '<button type="button" class="card' + extraCls + '" draggable="true" data-card="' + esc(c.id) + '" aria-label="' +
       esc(c.title + ", " + c.stage + ". Open the card") + '">' + parts.join("") + "</button>";
+  }
+
+  function todoCellInner(cards, cardOpts, withReorder) {
+    cardOpts = cardOpts || {};
+    var sorted = sortMyWorkColumn(cards, "To do");
+    if (!withReorder) {
+      return sorted.map(function (c) { return cardHTML(c, cardOpts); }).join("");
+    }
+    var html = "";
+    sorted.forEach(function (c) {
+      html += '<div class="todo-insert" data-before="' + esc(c.id) + '"></div>';
+      html += cardHTML(c, cardOpts);
+    });
+    html += '<div class="todo-insert" data-before=""></div>';
+    return html;
   }
 
   function visibleByFilter(c) {
@@ -934,8 +1064,11 @@
       if (stage === "To do" && opts.canAdd) {
         add = '<button type="button" class="add" data-add="' + esc(rowKey) + '">+ Add card</button>';
       }
+      var body = stage === "To do"
+        ? todoCellInner(inCell, {}, true)
+        : inCell.map(cardHTML).join("");
       return '<div class="cell' + (opts.urgent ? " urgent" : "") + '" data-row="' + esc(rowKey) + '" data-stage="' + esc(stage) + '">' +
-        inCell.map(cardHTML).join("") + add + "</div>";
+        body + add + "</div>";
     }).join("");
   }
 
@@ -1071,6 +1204,7 @@
       });
       cell.addEventListener("dragleave", function () { cell.classList.remove("drop-ok", "drop-no"); });
       cell.addEventListener("drop", function (e) {
+        if (e.target.closest(".todo-insert")) return;
         e.preventDefault();
         cell.classList.remove("drop-ok", "drop-no");
         var c = card(ui.dragId || e.dataTransfer.getData("text/plain"));
@@ -1087,6 +1221,7 @@
     var np = $("#new-project");
     if (np) np.addEventListener("click", openNewProjectDialog);
     wireProjectControls($("#board"));
+    wireTodoInserts($(".board-wrap"));
   }
 
   function showInfo(btn) {
@@ -1336,7 +1471,10 @@
     });
 
     $("#f-stage").addEventListener("change", function (e) {
-      var target = e.target.value;
+      var sel = e.target;
+      var target = sel.value;
+      if (target === c.stage) return;
+      sel.value = c.stage;
       moveStage(c, target, function () { openCard(c.id); });
     });
 
@@ -1750,6 +1888,97 @@
     wireProjectControls($(".project-page"));
   }
 
+  // ---------- My work (F15) ----------
+
+  function myWorkGridHTML(cards, gridId, gridOpts) {
+    gridOpts = gridOpts || {};
+    var html = ['<div class="my-work-board board" data-mw-grid="' + esc(gridId) + '">'];
+    var st;
+    for (var i = 0; i < STAGES.length; i++) {
+      st = STAGES[i];
+      html.push('<div class="colhead"><span>' + esc(st) + "</span></div>");
+    }
+    for (i = 0; i < STAGES.length; i++) {
+      st = STAGES[i];
+      var inCol = cards.filter(function (c) { return c.stage === st; });
+      var body;
+      var cardOpts = gridOpts.cardOpts || { showWhere: true };
+      if (st === "To do" && gridOpts.todoReorder) {
+        body = todoCellInner(inCol, cardOpts, true);
+      } else {
+        inCol = sortMyWorkColumn(inCol, st);
+        body = inCol.map(function (c) { return cardHTML(c, cardOpts); }).join("");
+      }
+      html.push('<div class="cell" data-mw-grid="' + esc(gridId) + '" data-stage="' + esc(st) + '">' + body + "</div>");
+    }
+    html.push("</div>");
+    return html.join("");
+  }
+
+  function renderMyWork() {
+    var subject = myWorkSubject();
+    var owned = cardsOwnedByMyWork(subject);
+    var helping = cardsHelpingMyWork(subject);
+    var n = wipCount(subject);
+    var devOpts = people().map(function (u) {
+      return '<option value="' + esc(u.id) + '"' + (subject === u.id ? " selected" : "") + ">" +
+        esc(u.name) + (u.role === "lead" ? " (Lead)" : "") + "</option>";
+    }).join("");
+    var reorderHint = subject !== ui.viewer
+      ? '<p class="hint my-work-readonly">Viewing ' + esc(userName(subject)) +
+        "'s list. To-do order changes only when Viewing as matches this dev.</p>"
+      : "";
+    var todoReorder = subject === ui.viewer;
+    $("#screen").innerHTML =
+      '<div class="toolbar my-work-toolbar"><h1>My work</h1>' +
+      '<label>Show list for <select id="my-work-dev">' + devOpts + "</select></label>" +
+      '<span class="counter ' + counterClass(n) + '" title="Working on, against the soft limit">' +
+      n + "/" + S.settings.wipLimit + '</span>' +
+      '<span class="hint">Includes picked-up tickets in Working on</span></div>' +
+      reorderHint +
+      '<div class="my-work-wrap">' + myWorkGridHTML(owned, "owned", {
+        todoReorder: todoReorder,
+        cardOpts: { showWhere: true }
+      }) + "</div>" +
+      '<section class="my-work-helpers"><h2>Helpers</h2>' +
+      (helping.length ? "" : '<p class="hint">No cards you help on in the sample data.</p>') +
+      myWorkGridHTML(helping, "helpers", {
+        todoReorder: false,
+        cardOpts: { showWhere: true, helperCard: true }
+      }) +
+      "</section>";
+    wireMyWork();
+  }
+
+  function wireMyWork() {
+    var root = $("#screen");
+    $("#my-work-dev").addEventListener("change", function (e) {
+      ui.myWorkDev = e.target.value;
+      render();
+    });
+    wireTodoInserts(root, { requireMyWorkSubject: true });
+    wireMyWorkStageDrop(root);
+    $all(".my-work-board .card", root).forEach(function (el) {
+      el.addEventListener("click", function (e) {
+        if (e.target.closest(".key[data-jira-key]")) return;
+        openCard(el.dataset.card);
+      });
+      el.addEventListener("dragstart", function (e) {
+        ui.dragId = el.dataset.card;
+        el.classList.add("dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", ui.dragId);
+      });
+      el.addEventListener("dragend", function () {
+        el.classList.remove("dragging");
+        ui.dragId = null;
+        $all(".cell, .todo-insert", root).forEach(function (node) {
+          node.classList.remove("drop-ok", "drop-no", "todo-insert-active");
+        });
+      });
+    });
+  }
+
   // ---------- Standup view (F11, partial) ----------
 
   function renderStandup() {
@@ -1782,6 +2011,7 @@
     });
     if (ui.screen === "board") renderBoard();
     else if (ui.screen === "timeline") renderTimeline();
+    else if (ui.screen === "my-work") renderMyWork();
     else if (ui.screen === "standup") renderStandup();
     else if (ui.screen === "tickets") renderTickets();
     else if (ui.screen === "project") renderProject();
@@ -1796,12 +2026,18 @@
       return '<option value="' + esc(u.id) + '">' + esc(u.name) + (u.role === "lead" ? " (Lead)" : "") + "</option>";
     }).join("");
     sel.value = ui.viewer;
-    sel.addEventListener("change", function () { ui.viewer = sel.value; closeDrawer(); render(); });
+    sel.addEventListener("change", function () {
+      ui.viewer = sel.value;
+      ui.myWorkDev = "";
+      closeDrawer();
+      render();
+    });
     $all(".nav [data-screen]").forEach(function (b) {
       b.addEventListener("click", function () {
         ui.screen = b.dataset.screen;
         ui.projectId = "";
         ui.projectReturn = "board";
+        if (b.dataset.screen === "my-work" && !ui.myWorkDev) ui.myWorkDev = "";
         closeDrawer();
         render();
       });
@@ -1811,6 +2047,7 @@
       ui.screen = "board";
       ui.projectId = "";
       ui.projectReturn = "board";
+      ui.myWorkDev = "";
       closeDrawer();
       render();
       toast("Back to the starting data.");

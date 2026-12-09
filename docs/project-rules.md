@@ -16,13 +16,13 @@ The real app is built separately on FrameIO; nothing here is reused as app code.
 
 ## Stack
 
-- Plain HTML, CSS and JavaScript. No build step, no framework, no npm packages, no CDN scripts (D42). Open `index.html` in a browser to run it.
-- `index.html`: the shell. `styles.css`: all styling. `app.js`: all behaviour, one IIFE in strict mode, grouped into `// ---------- Section ----------` blocks (Constants, State, Helpers, Dialog, Moves, Board, Back of the card, Timeline, Shell). `data.js`: the mock data, as `window.MOCK`, filled from the Technical Update sheet.
+- Plain HTML, CSS and JavaScript. No build step, no framework, no npm packages, no CDN scripts (D42). Open `index.html` in a browser to run it. Check tools are fine in the git-ignored `doc-temp/` (Playwright is installed there for browser checks), as long as the mockup never loads them.
+- `index.html`: the shell. `styles.css`: all styling. `app.js`: all behaviour, one IIFE in strict mode, grouped into `// ---------- Section ----------` blocks (Constants, State, Helpers, Projects, Dialog helper, Moves, Board, Back of the card, Timeline, Jira sync, Tickets queue, Project page, My work, Standup view, Shell). `data.js`: the mock data, as `window.MOCK`, filled from the Technical Update sheet.
 - All data comes from `data.js`. `app.js` never hard-codes people, projects or cards. "Today" is `MOCK.meta.today`, never the real clock, so the mockup looks the same on any day.
 - Nothing is saved: state lives in memory, and "Reset the mockup" goes back to `data.js`. Don't add localStorage, cookies or network calls.
 - Escape anything from data before putting it into HTML (use `esc()`).
 - Check (syntax): `node --check app.js && node --check data.js`. Node.js is installed; use it only for checks, never as a runtime dependency.
-- Full gate: the syntax check above, then open `index.html` in a browser, check the console has no errors, and walk the scenarios ticked in `doc-temp/tasks.md` (or the ones the change touches). Say which were walked by hand and which weren't.
+- Full gate: the syntax check above and `node doc-temp/check-data.js`, then open `index.html` in a browser (by hand, or with Playwright from `doc-temp/`, where `index.html?verify=1` collects uncaught errors), check the console has no errors, and walk the scenarios ticked in `doc-temp/tasks.md` (or the ones the change touches). Say which were walked by hand and which weren't.
 - Checks that "fail before the change": prefer a small Node script in `doc-temp/` that loads `data.js` (and, where possible, the helper being tested) and exits non-zero on failure. When only the browser can show it, write the exact click steps and the expected result instead, and label it a manual check.
 
 ## Local machine
@@ -39,7 +39,7 @@ Findings and changes must respect these. A change that breaks one is a bug, even
 - Data from the Technical Update sheet (Planning, Development In Progress and Maintenance tabs) may be used for real project names, PICs and dates. Jira tickets in `data.js` must be neutral: none that mention bank or credit card statements, customers' personal details, or anything else sensitive. Text taken from the sheet's weekly updates leaves out links and email addresses. When unsure, rewrite or leave it out.
 - `Technical Update.xlsx` stays out of git: keep it in `doc-temp/`, and `.gitignore` also ignores every `.xlsx` file. Copy values into `data.js` by hand or with the `fill-mock-data` skill.
 - Mirror the app's rules as the feature notes state them: soft WIP limit 3 (a notice, never a block, D04), devs order only their own cards, any dev can flag urgent work and change any card or project, with every change logged (D44 to D47; management has no Tech-PM access and asks Daniell, D14), only Daniell changes team settings (D49), Jira stays the intake, the sheet's Planning tab is never written to.
-- Defaults that are still open show on screen marked "to confirm" until the 17 Dec retro decides them: Live cards dropping off after 7 days, the 7-day stuck threshold, whether helpers count toward the limit, whether Working on cards in the Maintenance area count, and "Owner accepted" in the Done checklist. The list is in [features.md](features.md), under "Open until the 17 Dec retro".
+- Defaults that are still open show on screen marked "to confirm" until the 17 Dec retro decides them, e.g. Live cards dropping off after 7 days and the 7-day stuck threshold. The full list is in [features.md](features.md), under "Open until the 17 Dec retro".
 
 ## How to work
 

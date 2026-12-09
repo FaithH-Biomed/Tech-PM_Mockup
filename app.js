@@ -71,9 +71,9 @@
   function user(id) { return S.users.find(function (u) { return u.id === id; }); }
   function userName(id) { var u = user(id); return u ? u.name : "Unassigned"; }
   function leadId() { var l = (S || ORIGINAL).users.find(function (u) { return u.role === "lead"; }); return l ? l.id : ""; }
-  function isLead() { var u = user(ui.viewer); return !!u && u.role === "lead"; }
   // Everyone who owns and works cards. Daniell is included: he develops as well as leading,
-  // so he has a By person row and the same soft limit (D43). Lead-only powers use isLead().
+  // so he has a By person row and the same soft limit (D43). On the board every dev can do
+  // the same things (D44 to D47); only team settings are his, and they aren't mocked (D49).
   function people() { return S.users.slice(); }
   function project(id) { return S.projects.find(function (p) { return p.id === id; }); }
   function system(id) { return (S.systems || []).find(function (s) { return s.id === id; }); }
@@ -168,6 +168,19 @@
 
   // ---------- Moves ----------
 
+  // Ticket is picked up on first move to Working on or a later stage (D30, F04).
+  function isPickupStage(stage) {
+    var i = STAGES.indexOf(stage);
+    return i > 0;
+  }
+
+  function maybePickUpTicket(c, stage) {
+    if (c.kind !== "ticket" || c.pickedUp || !isPickupStage(stage)) return;
+    c.pickedUp = true;
+    c.owner = ui.viewer;
+    log(c, userName(ui.viewer) + " picked up the ticket");
+  }
+
   // Ask "waiting on" when a card moves into a Pending stage (F09)
   function askWaiting(c, stage, done) {
     var cur = c.waitingOn || {};
@@ -190,7 +203,7 @@
     });
   }
 
-  // "User confirmed?" when a picked-up ticket moves to Live (F04, D25)
+  // "User confirmed?" before a ticket moves to Live (F04, D25)
   function askUserConfirmed(c, done) {
     openDialog({
       title: "User confirmed?",
@@ -205,6 +218,7 @@
   }
 
   function setStage(c, stage, waiting) {
+    maybePickUpTicket(c, stage);
     var from = c.stage;
     c.stage = stage;
     c.enteredStage = S.meta.today;
@@ -230,7 +244,7 @@
   function moveStage(c, stage, cb) {
     cb = cb || function () {};
     if (stage === c.stage) { cb(false); return; }
-    if (c.kind === "ticket" && stage === "Live" && c.pickedUp) {
+    if (c.kind === "ticket" && stage === "Live") {
       askUserConfirmed(c, function (yes) {
         if (yes) {
           setStage(c, "Live");
@@ -264,17 +278,12 @@
     toast(msg, "no");
   }
 
-  // The drop rules: F01, D23, D32, D36, D38
+  // The drop rules: F01, D32, D36, D38. Any dev moves cards into or out of Urgent (D44).
   function dropRule(c, targetRow) {
     var from = rowOf(c);
     if (targetRow === from) return { ok: true };
-    var lead = isLead();
-    if (targetRow === "urgent") {
-      if (!lead) return { ok: false, msg: "Only Daniell can move cards into Urgent." };
-      return { ok: true, tick: true };
-    }
+    if (targetRow === "urgent") return { ok: true, tick: true };
     if (from === "urgent") {
-      if (!lead) return { ok: false, msg: "Only Daniell can move cards out of Urgent." };
       if (c.kind === "ticket") return { ok: false, msg: "An urgent ticket isn’t dragged out. Untick Urgent on the card to send it back to the Tickets queue." };
       if (targetRow.indexOf("u:") === 0) return { ok: false, msg: "Switch to By project to take a card out of Urgent." };
       var targetProject = targetRow.slice(2);
@@ -411,10 +420,12 @@
 
     // Urgent
     var urgent = cards.filter(function (c) { return rowOf(c) === "urgent"; });
-    html.push('<div class="area"><span class="stick">Urgent <small>Only Daniell adds or moves cards here. Doesn’t count toward the limit.</small></span></div>');
+    html.push('<div class="area"><span class="stick">Urgent <small>Any dev can flag work urgent, following the team’s urgent policy. ' +
+      "Every flag is logged. Doesn’t count toward the limit.</small>" +
+      '<span class="tbc" title="D44: Daniell still to confirm. The urgent policy is agreed at the 17 Dec retro.">Any dev flags urgent: to confirm</span></span></div>');
     html.push('<div class="rowhead urgent"><div class="name">Urgent</div><div class="meta">' +
       urgent.length + (urgent.length === 1 ? " card" : " cards") + "</div></div>");
-    html.push(cellsHTML("urgent", urgent, { urgent: true, canAdd: isLead() }));
+    html.push(cellsHTML("urgent", urgent, { urgent: true, canAdd: true }));
 
     // Build area
     html.push('<div class="area"><span class="stick">Build <small>' +
@@ -607,8 +618,6 @@
     if (!c) return;
     var p = project(c.projectId);
     var sys = system(c.systemId);
-    var lead = isLead();
-    var canProject = c.kind === "task" && (lead || c.owner === ui.viewer);
 
     var projField;
     if (c.kind === "ticket") {
@@ -619,9 +628,8 @@
           return '<option value="' + esc(x.id) + '"' + (x.id === c.projectId ? " selected" : "") + ">" + esc(x.name) + "</option>";
         }).join("");
       projField = '<label class="field"><span>Project' + (p ? " (" + (p.area === "maintenance" ? "Maintenance" : "Build") + " area)" : "") +
-        '</span><select id="f-project"' + (canProject ? "" : " disabled") + ">" + opts + "</select>" +
-        (canProject ? '<span class="hint">Changing it is logged. Cards don’t change project by dragging.</span>'
-          : '<span class="hint">Only the owner or Daniell can change it.</span>') + "</label>";
+        '</span><select id="f-project">' + opts + "</select>" +
+        '<span class="hint">Any dev can change it, and the change is logged. Cards don’t change project by dragging.</span></label>';
     }
 
     var stageOpts = STAGES.map(function (s) {
@@ -648,8 +656,8 @@
       (c.date ? '<div class="field"><span>Date</span><div class="ro">' + esc(c.date.type) + " " + esc(fmt(c.date.value, true)) + "</div></div>" : "") +
       (c.waitingOn && isPending(c.stage) ? '<div class="field"><span>Waiting on</span><div class="ro">' + esc(c.waitingOn.cat) +
         (c.waitingOn.name ? " (" + esc(c.waitingOn.name) + ")" : "") + "</div></div>" : "") +
-      '<label class="check"><input type="checkbox" id="f-urgent"' + (c.urgent ? " checked" : "") + (lead ? "" : " disabled") + "> Urgent" +
-      (lead ? "" : ' <span class="hint">(only Daniell changes this)</span>') + "</label>" +
+      '<label class="check"><input type="checkbox" id="f-urgent"' + (c.urgent ? " checked" : "") + "> Urgent" +
+      ' <span class="hint">(any dev, logged, following the urgent policy)</span></label>' +
       '<label class="check"><input type="checkbox" id="f-unplanned"' + (auto || c.unplanned ? " checked" : "") + (auto ? " disabled" : "") + "> Unplanned" +
       (auto ? ' <span class="hint">(automatic for tickets and urgent cards)</span>' : "") + "</label>" +
       '<label class="field"><span>Notes</span><textarea id="f-notes">' + esc(c.notes || "") + "</textarea></label>" +
@@ -754,11 +762,13 @@
     return segs.filter(function (s) { return toDay(s.to.date) > toDay(s.from.date); });
   }
 
+  // Check date (F06): a UAT or Go Live before the Start Date, usually a wrong year.
+  // The Handshake isn't checked: in the Planning tab it often comes a few days before the start.
   function checkDate(pl) {
     if (!pl.start || !pl.start.date) return [];
     var s = toDay(pl.start.date);
     var out = [];
-    [["handshake", "Handshake"], ["uat", "UAT"], ["goLive", "Go Live"]].forEach(function (k) {
+    [["uat", "UAT"], ["goLive", "Go Live"]].forEach(function (k) {
       var d = pl[k[0]];
       if (d && d.date && toDay(d.date) < s) out.push(k[1] + " " + fmt(d.date, true) + " is before the Start Date " + fmt(pl.start.date, true));
     });
@@ -867,12 +877,15 @@
     var ds = ["handshake", "uat", "goLive"].map(function (k) { return pl[k] && pl[k].date ? toDay(pl[k].date) : Infinity; });
     return Math.min.apply(null, ds);
   }
+  // The Planning tab writes quarters of the current financial year as "Q1" to "Q4",
+  // and later years as "FY2028". Anything else, "No quarter" included, sorts last.
   function quarterSort(a, b) {
     function key(q) {
-      var m = /Q(\d)\D*(\d{2,4})/i.exec(q);
-      if (!m) return 99999;
-      var y = +m[2]; if (y < 100) y += 2000;
-      return y * 10 + +m[1];
+      var m = /^Q([1-4])$/i.exec(q);
+      if (m) return +m[1];
+      m = /^FY\s*(\d{4})$/i.exec(q);
+      if (m) return +m[1];
+      return 1e6;
     }
     return key(a) - key(b);
   }

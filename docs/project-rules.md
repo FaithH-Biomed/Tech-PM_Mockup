@@ -17,7 +17,7 @@ The real app is built separately on FrameIO; nothing here is reused as app code.
 ## Stack
 
 - Plain HTML, CSS and JavaScript. No build step, no framework, no npm packages, no CDN scripts (D42). Open `index.html` in a browser to run it.
-- `index.html`: the shell. `styles.css`: all styling. `app.js`: all behaviour, one IIFE in strict mode, grouped into `// ---------- Section ----------` blocks (Constants, State, Helpers, Dialog, Moves, Board, Back of the card, Timeline, Shell). `data.js`: the sample data, as `window.MOCK`.
+- `index.html`: the shell. `styles.css`: all styling. `app.js`: all behaviour, one IIFE in strict mode, grouped into `// ---------- Section ----------` blocks (Constants, State, Helpers, Dialog, Moves, Board, Back of the card, Timeline, Shell). `data.js`: the mock data, as `window.MOCK`, filled from the Technical Update sheet.
 - All data comes from `data.js`. `app.js` never hard-codes people, projects or cards. "Today" is `MOCK.meta.today`, never the real clock, so the mockup looks the same on any day.
 - Nothing is saved: state lives in memory, and "Reset the mockup" goes back to `data.js`. Don't add localStorage, cookies or network calls.
 - Escape anything from data before putting it into HTML (use `esc()`).

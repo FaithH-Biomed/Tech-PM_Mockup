@@ -9,7 +9,7 @@ A clickable mockup of Tech-PM, the Biomed Global dev team's project management t
 It is for review, not production: reviewers click through it at the Thu 10 Dec 2026 standup and the Thu 17 Dec 2026 retro.
 The real app is built separately on FrameIO; nothing here is reused as app code.
 
-- Screens: Team board (F01) and Timeline (F14) are built. My work, Standup view, Tickets queue, Project page and Reports are planned for the 17 Dec retro (shown disabled in the top bar).
+- Screens: Team board (F01), Timeline (F14) and Tickets queue (F05, thin) are built. My work, Standup view and Reports stay disabled in the top bar until the 17 Dec retro. The Project page (F16) opens from project names on the board, the Timeline and system names in the Tickets queue—not from the top bar.
 - Feature notes (F01 to F21) and decisions (Dnn) are the spec: [features.md](features.md). Read it before planning any change, and say which feature, decision or bug the change serves.
   It summarises the Tech-PM_Documentation vault, which wins if the two disagree. If something you need isn't in it, ask rather than infer it from the code.
 - Sync, login, Jira and server behaviour are not mocked. They are explained out loud, so don't build them as real features. A button that simulates one (e.g. "Simulate Jira sync") is fine.

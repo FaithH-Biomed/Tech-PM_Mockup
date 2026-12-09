@@ -16,11 +16,11 @@ window.MOCK = {
     { id: "faith", name: "Faith", initials: "FA", role: "dev" }
   ],
   systems: [
-    { id: "sys-medidrop", name: "MediDrop" },
-    { id: "sys-risin", name: "Risin" },
-    { id: "sys-ffh", name: "Field Force Hub" },
-    { id: "sys-stocktake-old", name: "Stock Take (Old)" },
-    { id: "sys-cell-order", name: "Cell Order" }
+    { id: "sys-medidrop", name: "MediDrop", projectId: "medidrop" },
+    { id: "sys-risin", name: "Risin", projectId: "risin" },
+    { id: "sys-ffh", name: "Field Force Hub", projectId: "ffh" },
+    { id: "sys-stocktake-old", name: "Stock Take (Old)", projectId: "stocktake-old" },
+    { id: "sys-cell-order", name: "Cell Order", projectId: "cell-order" }
   ],
   projects: [
     { id: "risin-v2", name: "Risin V2", area: "build", stage: "Development", pics: ["hamidi"], notInPlanning: true },

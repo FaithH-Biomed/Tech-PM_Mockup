@@ -157,6 +157,42 @@ button, select, input, textarea { font: inherit; color: inherit; }
   background: #fff;
 }
 .toolbar .note { font-size: 13px; color: var(--ink-soft); }
+.project-toolbar { gap: 12px; }
+.project-page { padding: 0 16px 24px; max-width: 52rem; }
+.project-meta { color: var(--ink-soft); margin: 0 0 20px; }
+.project-stub {
+  border: 1px solid var(--grid);
+  border-radius: 6px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  background: var(--wash);
+}
+.project-stub h2 { margin: 0 0 6px; font-size: 16px; }
+.proj-open {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+}
+.proj-open:hover,
+.proj-open:focus-visible {
+  text-decoration: underline;
+  outline: 2px solid var(--ticket);
+  outline-offset: 2px;
+}
+.rowhead.urgent .proj-open { color: var(--urgent); }
+.tq-systems,
+.tq-section {
+  padding: 0 16px 16px;
+  max-width: 52rem;
+}
+.tq-systems h2,
+.tq-section h2 { font-size: 18px; margin: 16px 0 8px; }
 .tbc {
   display: inline-block;
   font-size: 11px;

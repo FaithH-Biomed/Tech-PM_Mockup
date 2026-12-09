@@ -1,4 +1,4 @@
-/* Tech-PM mockup: Team board (F01) and Timeline (F14).
+/* Tech-PM mockup: Team board (F01), Timeline (F14), Tickets queue (F05) and Project page (F16).
    Plain JavaScript, no build step (D42). All data comes from data.js.
    Nothing is saved: "Reset the mockup" goes back to data.js. */
 
@@ -11,6 +11,7 @@
   var PENDING = ["Pending Review", "Pending Testing", "Pending Deploy"];
   var COUNTED_FOR_STUCK = ["Working on", "Pending Review", "Pending Testing", "Pending Deploy"];
   var BUILD_STAGES = ["Development", "Pilot", "UAT", "Live"];
+  var TOP_NAV_SCREENS = ["board", "timeline", "tickets"];
   var DATE_TYPES = ["Due", "Go-live", "Target"];
   var WAIT_CATS = ["Owner or stakeholder", "QA", "Users", "Client", "Management"];
 
@@ -35,7 +36,9 @@
     viewer: "",
     tlGroup: true,
     tlPic: "",
-    dragId: null
+    dragId: null,
+    projectId: "",
+    projectReturn: "board"
   };
 
   function reset() {
@@ -87,6 +90,16 @@
 
   function picNames(p) {
     return (p.pics || []).map(userName).join(", ") || "No PIC";
+  }
+
+  // F16: project drill-down from the board, Timeline or Tickets queue.
+  function projectOpenBtn(p) {
+    return '<button type="button" class="proj-open" data-open-project="' + esc(p.id) + '">' + esc(p.name) + "</button>";
+  }
+
+  function systemProjectBtn(s) {
+    if (!s.projectId || !project(s.projectId)) return "<span>" + esc(s.name) + "</span>";
+    return '<button type="button" class="proj-open" data-open-project="' + esc(s.projectId) + '">' + esc(s.name) + "</button>";
   }
 
   function isPending(stage) { return PENDING.indexOf(stage) !== -1; }
@@ -549,7 +562,7 @@
       var key = "p:" + p.id;
       var mine = cards.filter(function (c) { return rowOf(c) === key; });
       if (ui.devFilter && !mine.length) return;
-      html.push(projectHead(p));
+      html.push(projectHead(p, ui.byPerson ? { link: false } : {}));
       html.push(cellsHTML(key, mine, { canAdd: true }));
     });
 
@@ -563,9 +576,11 @@
     return '<div class="board" id="board">' + html.join("") + "</div>";
   }
 
-  function projectHead(p) {
+  function projectHead(p, opts) {
+    opts = opts || {};
     var flags = p.notInPlanning ? ' <span class="tbc" style="border-style:solid">Not in Planning</span>' : "";
-    return '<div class="rowhead"><div class="name">' + esc(p.name) + "</div>" +
+    var nameCell = opts.link === false ? esc(p.name) : projectOpenBtn(p);
+    return '<div class="rowhead"><div class="name">' + nameCell + "</div>" +
       '<div class="meta">PIC: ' + esc(picNames(p)) + "</div>" +
       '<span class="stage">' + esc(p.stage) + (p.area === "maintenance" ? ", Maintenance" : "") + "</span>" + flags + "</div>";
   }
@@ -1074,7 +1089,7 @@
         if (checks.length) { tags += '<span class="tl-tag check" style="left:' + tagX + 'px" title="' + esc(checks.join(". ")) + '">Check date</span>'; tagX += 90; }
         unparsed(pl).forEach(function (u) { tags += '<span class="tl-tag text" style="left:' + tagX + 'px">' + esc(u) + "</span>"; tagX += 140; });
 
-        rows.push('<div class="tl-name"><div class="name">' + esc(p.name) + '</div><div class="meta">' + esc(picNames(p)) +
+        rows.push('<div class="tl-name"><div class="name">' + projectOpenBtn(p) + '</div><div class="meta">' + esc(picNames(p)) +
           (checks.length ? ' <span class="tbc" title="' + esc(checks.join(". ")) + '">Check date</span>' : "") + "</div></div>");
         rows.push('<div class="tl-track" style="width:' + width + 'px">' + gridLines + bars + tags + "</div>");
       });
@@ -1098,7 +1113,7 @@
       '<section class="nodates"><h2>No dates to draw (' + noDates.length + ")</h2><ul>" +
       noDates.map(function (p) {
         var why = p.planning ? unparsed(p.planning).join(", ") : "Not in Planning";
-        return "<li>" + esc(p.name) + (why ? ' <span class="hint">' + esc(why) + "</span>" : "") + "</li>";
+        return "<li>" + projectOpenBtn(p) + (why ? ' <span class="hint">' + esc(why) + "</span>" : "") + "</li>";
       }).join("") + "</ul></section>";
 
     $("#tl-group").addEventListener("change", function (e) { ui.tlGroup = e.target.checked; render(); });
@@ -1126,15 +1141,117 @@
     return key(a) - key(b);
   }
 
+  // ---------- Tickets queue (F05) ----------
+
+  // Queue section from Jira status (F05, D30); picked-up tickets show under Picked up.
+  function ticketQueueSection(c) {
+    if (c.kind !== "ticket") return null;
+    if (!c.systemId) return "unlinked";
+    if (c.jiraStatus === "Dropped") return "closed";
+    if (c.pickedUp) return "picked";
+    if (c.jiraStatus === "KIV") return "waiting";
+    if (c.jiraStatus === "Backlog") return "new";
+    return "waiting";
+  }
+
+  function renderTickets() {
+    var tickets = S.cards.filter(function (c) { return c.kind === "ticket"; });
+    var buckets = { new: [], waiting: [], picked: [], closed: [], unlinked: [] };
+    tickets.forEach(function (c) {
+      var s = ticketQueueSection(c);
+      if (s && buckets[s]) buckets[s].push(c);
+    });
+
+    function ticketList(items) {
+      if (!items.length) return '<p class="hint">None in the sample data.</p>';
+      return "<ul>" + items.map(function (c) {
+        var key = c.jiraKey ? ' <span class="key" data-jira-key="' + esc(c.jiraKey) + '">' + esc(c.jiraKey) + "</span>" : "";
+        return "<li>" + esc(c.title) + key + "</li>";
+      }).join("") + "</ul>";
+    }
+
+    var systems = (S.systems || []).map(function (s) {
+      return "<li>" + systemProjectBtn(s) + "</li>";
+    }).join("");
+
+    $("#screen").innerHTML =
+      '<div class="toolbar"><h1>Tickets queue</h1>' +
+      '<p class="note">Jira sync and pick-up are explained out loud in the review. This screen lists sample tickets only.</p></div>' +
+      '<section class="tq-systems"><h2>Systems</h2><p class="hint">Open the linked project page (F16). Owner and backup owner come with the full queue (F05).</p><ul>' +
+      systems + "</ul></section>" +
+      '<section class="tq-section"><h2>New</h2>' + ticketList(buckets.new) + "</section>" +
+      '<section class="tq-section"><h2>Waiting</h2>' + ticketList(buckets.waiting) + "</section>" +
+      '<section class="tq-section"><h2>Picked up</h2>' + ticketList(buckets.picked) + "</section>" +
+      '<section class="tq-section"><h2>Recently closed</h2>' + ticketList(buckets.closed) + "</section>" +
+      (buckets.unlinked.length
+        ? '<section class="tq-section"><h2>Unlinked</h2>' + ticketList(buckets.unlinked) + "</section>"
+        : '<section class="tq-section"><h2>Unlinked</h2><p class="hint">Tickets that match no system yet.</p></section>');
+  }
+
+  // ---------- Project page (F16) ----------
+
+  function openProject(id, fromScreen) {
+    if (!project(id)) {
+      toast("That project isn’t in the mockup data.");
+      if (ui.screen === "project") closeProject();
+      return;
+    }
+    if (TOP_NAV_SCREENS.indexOf(fromScreen) !== -1) ui.projectReturn = fromScreen;
+    ui.projectId = id;
+    ui.screen = "project";
+    closeDrawer();
+    render();
+  }
+
+  function closeProject() {
+    ui.screen = ui.projectReturn || "board";
+    ui.projectId = "";
+    render();
+  }
+
+  function renderProject() {
+    var p = project(ui.projectId);
+    if (!p) {
+      toast("That project isn’t in the mockup data.");
+      ui.projectId = "";
+      ui.screen = ui.projectReturn || "board";
+      render();
+      return;
+    }
+    var area = p.area === "maintenance" ? ", Maintenance" : p.area === "build" ? ", Build" : "";
+    var flags = p.notInPlanning ? ' <span class="tbc" style="border-style:solid">Not in Planning</span>' : "";
+
+    $("#screen").innerHTML =
+      '<div class="toolbar project-toolbar">' +
+      '<button type="button" class="btn btn-ghost" id="project-back">Back</button>' +
+      "<h1>" + esc(p.name) + "</h1></div>" +
+      '<div class="project-page">' +
+      '<p class="project-meta">PIC: ' + esc(picNames(p)) + " · Stage: " + esc(p.stage) + esc(area) + flags + "</p>" +
+      '<section class="project-stub"><h2>Planning dates</h2><p class="hint">As written beside parsed dates (F06). Planned for the 17 Dec retro.</p></section>' +
+      '<section class="project-stub"><h2>All tasks</h2><p class="hint">Includes Live cards no longer on the board (F01). Planned for the 17 Dec retro.</p></section>' +
+      '<section class="project-stub"><h2>Linked tickets</h2><p class="hint">Tickets for this system (F05). Planned for the 17 Dec retro.</p></section>' +
+      '<section class="project-stub"><h2>Project history</h2><p class="hint">Stage, area and PIC changes (D45, D46). Planned for the 17 Dec retro.</p></section>' +
+      '<section class="project-stub"><h2>Done checklist</h2><p class="hint">For Completed projects (F07). Planned for the 17 Dec retro.</p></section>' +
+      "</div>";
+
+    $("#project-back").addEventListener("click", closeProject);
+  }
+
   // ---------- Shell ----------
 
   function render() {
     $all(".nav [data-screen]").forEach(function (b) {
-      if (b.dataset.screen === ui.screen) b.setAttribute("aria-current", "page");
-      else b.removeAttribute("aria-current");
+      if (TOP_NAV_SCREENS.indexOf(ui.screen) !== -1 && b.dataset.screen === ui.screen) {
+        b.setAttribute("aria-current", "page");
+      } else {
+        b.removeAttribute("aria-current");
+      }
     });
     if (ui.screen === "board") renderBoard();
-    else renderTimeline();
+    else if (ui.screen === "timeline") renderTimeline();
+    else if (ui.screen === "tickets") renderTickets();
+    else if (ui.screen === "project") renderProject();
+    else renderBoard();
   }
 
   function init() {
@@ -1147,12 +1264,34 @@
     sel.value = ui.viewer;
     sel.addEventListener("change", function () { ui.viewer = sel.value; closeDrawer(); render(); });
     $all(".nav [data-screen]").forEach(function (b) {
-      b.addEventListener("click", function () { ui.screen = b.dataset.screen; closeDrawer(); render(); });
+      b.addEventListener("click", function () {
+        ui.screen = b.dataset.screen;
+        ui.projectId = "";
+        ui.projectReturn = "board";
+        closeDrawer();
+        render();
+      });
     });
     $("#reset").addEventListener("click", function () {
-      reset(); closeDrawer(); render(); toast("Back to the starting data.");
+      reset();
+      ui.screen = "board";
+      ui.projectId = "";
+      ui.projectReturn = "board";
+      closeDrawer();
+      render();
+      toast("Back to the starting data.");
     });
     document.addEventListener("click", function (e) {
+      var openEl = e.target.closest("[data-open-project]");
+      if (openEl) {
+        e.preventDefault();
+        var pid = openEl.getAttribute("data-open-project");
+        if (pid) {
+          var from = TOP_NAV_SCREENS.indexOf(ui.screen) !== -1 ? ui.screen : (ui.projectReturn || "board");
+          openProject(pid, from);
+        }
+        return;
+      }
       var keyEl = e.target.closest(".key[data-jira-key]");
       if (!keyEl) return;
       e.preventDefault();

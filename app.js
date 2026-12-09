@@ -1668,9 +1668,9 @@
       "<h1>" + esc(p.name) + flags + "</h1></div>" +
       '<div class="project-page">' +
       projectControlsHTML(p, { context: "page" }) +
-      '<section class="project-stub"><h2>Planning dates</h2><p class="hint">As written beside parsed dates (F06). Planned for the 17 Dec retro.</p></section>' +
-      '<section class="project-stub"><h2>All tasks</h2><p class="hint">Includes Live cards no longer on the board (F01). Planned for the 17 Dec retro.</p></section>' +
-      '<section class="project-stub"><h2>Linked tickets</h2><p class="hint">Tickets for this system (F05). Planned for the 17 Dec retro.</p></section>' +
+      '<section class="project-stub"><h2>Planning dates</h2><p class="hint">As written beside parsed dates (F06). Not built yet.</p></section>' +
+      '<section class="project-stub"><h2>All tasks</h2><p class="hint">Includes Live cards no longer on the board (F01). Not built yet.</p></section>' +
+      '<section class="project-stub"><h2>Linked tickets</h2><p class="hint">Tickets for this system (F05). Not built yet.</p></section>' +
       '<section><h2>Project history</h2>' + historyHtml + "</section>" +
       (p.doneChecklist || p.stage === "Completed"
         ? '<section><h2>Done checklist</h2>' + checklistHtml + "</section>"
@@ -1692,11 +1692,11 @@
       }).join("") + "</ul>"
       : '<p class="hint">No project changes since ' + esc(fmt(digest.since, true)) + ".</p>";
   var stub = function (title) {
-      return '<section class="standup-stub"><h2>' + esc(title) + '</h2><p class="hint">Planned for the 17 Dec retro (F11).</p></section>';
+      return '<section class="standup-stub"><h2>' + esc(title) + '</h2><p class="hint">Not built yet.</p></section>';
     };
     $("#screen").innerHTML =
       '<div class="toolbar"><h1>Standup view</h1>' +
-      '<p class="note">Since last standup (' + esc(fmt(digest.since, true)) + "). Other sections are stubbed.</p></div>" +
+      '<p class="note">Since last standup (' + esc(fmt(digest.since, true)) + ").</p></div>" +
       stub("Urgent") + stub("Over the limit") + stub("Stuck") + stub("Waiting on") + stub("By dev") +
       '<section><h2>Project changes</h2>' + projHtml + "</section>";
   }

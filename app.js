@@ -636,9 +636,26 @@
       return "<option" + (s === c.stage ? " selected" : "") + ">" + esc(s) + "</option>";
     }).join("");
 
-    var owner = c.owner ? esc(userName(c.owner))
-      : 'Unassigned <span class="hint">(the BA assigns it in Jira)</span>';
-    if (c.kind === "ticket" && c.owner) owner += ' <span class="hint">(from the Jira assignee)</span>';
+    var ownerHelpersField;
+    if (c.kind === "ticket") {
+      var ownerRo = c.owner ? esc(userName(c.owner))
+        : 'Unassigned <span class="hint">(the BA assigns it in Jira)</span>';
+      if (c.owner) ownerRo += ' <span class="hint">(from the Jira assignee)</span>';
+      ownerHelpersField = '<div class="field"><span>Owner</span><div class="ro">' + ownerRo + "</div></div>";
+    } else {
+      var ownerOpts = people().map(function (u) {
+        return '<option value="' + esc(u.id) + '"' + (u.id === c.owner ? " selected" : "") + ">" + esc(u.name) + "</option>";
+      }).join("");
+      var helpers = c.helpers || [];
+      var helperBoxes = people().filter(function (u) { return u.id !== c.owner; }).map(function (u) {
+        return '<label><input type="checkbox" name="helper" value="' + esc(u.id) + '"' +
+          (helpers.indexOf(u.id) !== -1 ? " checked" : "") + "> " + esc(u.name) + "</label>";
+      }).join("");
+      ownerHelpersField =
+        '<label class="field"><span>Owner</span><select id="f-owner">' + ownerOpts + "</select>" +
+        '<span class="hint">Any dev can change it, and the change is logged.</span></label>' +
+        '<fieldset class="field opts" id="f-helpers"><legend>Helpers (optional)</legend>' + helperBoxes + "</fieldset>";
+    }
 
     var auto = c.kind === "ticket" || c.urgent;
     var html =
@@ -651,8 +668,7 @@
       '<div class="body">' +
       projField +
       '<label class="field"><span>Stage</span><select id="f-stage">' + stageOpts + "</select></label>" +
-      '<div class="field"><span>Owner</span><div class="ro">' + owner +
-      ((c.helpers || []).length ? ", helpers: " + c.helpers.map(userName).map(esc).join(", ") : "") + "</div></div>" +
+      ownerHelpersField +
       (c.date ? '<div class="field"><span>Date</span><div class="ro">' + esc(c.date.type) + " " + esc(fmt(c.date.value, true)) + "</div></div>" : "") +
       (c.waitingOn && isPending(c.stage) ? '<div class="field"><span>Waiting on</span><div class="ro">' + esc(c.waitingOn.cat) +
         (c.waitingOn.name ? " (" + esc(c.waitingOn.name) + ")" : "") + "</div></div>" : "") +
@@ -690,6 +706,41 @@
       if (!v && !c.urgent) { e.target.value = c.projectId; return; }
       c.projectId = v;
       log(c, userName(ui.viewer) + " changed the project from " + before + " to " + (v ? project(v).name : "no project"));
+      render();
+      openCard(c.id);
+    });
+
+    var fo = $("#f-owner");
+    if (fo) fo.addEventListener("change", function (e) {
+      var newId = e.target.value;
+      if (!newId || newId === c.owner) {
+        e.target.value = c.owner;
+        return;
+      }
+      var before = userName(c.owner);
+      c.owner = newId;
+      c.helpers = (c.helpers || []).filter(function (h) { return h !== newId; });
+      log(c, userName(ui.viewer) + " changed the owner from " + before + " to " + userName(newId));
+      render();
+      openCard(c.id);
+    });
+
+    var fh = $("#f-helpers");
+    if (fh) fh.addEventListener("change", function () {
+      var checked = {};
+      $all('input[name="helper"]', fh).forEach(function (inp) {
+        if (inp.checked) checked[inp.value] = true;
+      });
+      var picked = people().map(function (u) { return u.id; }).filter(function (id) {
+        return id !== c.owner && checked[id];
+      });
+      var prev = c.helpers || [];
+      if (picked.length === prev.length && picked.every(function (id, i) { return id === prev[i]; })) return;
+      c.helpers = picked;
+      var msg = picked.length
+        ? userName(ui.viewer) + " changed helpers to " + picked.map(userName).join(", ")
+        : userName(ui.viewer) + " cleared helpers";
+      log(c, msg);
       render();
       openCard(c.id);
     });

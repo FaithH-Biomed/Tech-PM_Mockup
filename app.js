@@ -1,4 +1,5 @@
-/* Tech-PM mockup: Team board (F01), Timeline (F14), Tickets queue (F05) and Project page (F16).
+/* Tech-PM mockup: Team board (F01), Standup view (F11, partial), Timeline (F14), Tickets queue (F05),
+   Project page (F16, partial) and project controls (F02, F07; D45, D46).
    Plain JavaScript, no build step (D42). All data comes from data.js.
    Nothing is saved: "Reset the mockup" goes back to data.js. */
 
@@ -11,7 +12,17 @@
   var PENDING = ["Pending Review", "Pending Testing", "Pending Deploy"];
   var COUNTED_FOR_STUCK = ["Working on", "Pending Review", "Pending Testing", "Pending Deploy"];
   var BUILD_STAGES = ["Development", "Pilot", "UAT", "Live"];
-  var TOP_NAV_SCREENS = ["board", "timeline", "tickets"];
+  var TOP_NAV_SCREENS = ["board", "timeline", "standup", "tickets"];
+  var PROJECT_STAGES = ["Pending Handshake", "Development", "Pilot", "UAT", "Live", "Completed"];
+  var PROJECT_STAGE_NORM = "The PIC usually moves their own project (to confirm at the 17 Dec retro).";
+  var PROJECT_STAGE_INFO = {
+    "Pending Handshake": "Waiting to start. Projects from the Planning tab land here first.",
+    "Development": "Active build work on the board.",
+    "Pilot": "Limited rollout before full UAT. Only offered when Planning says Pilot is Yes, or Yes is unknown.",
+    "UAT": "User acceptance testing.",
+    "Live": "Released. Live projects in the Build area can move to Maintenance when they need ongoing updates.",
+    "Completed": "Done. Opens the Done checklist (F07). Leaves the board and appears as a system in the Tickets queue."
+  };
   var DATE_TYPES = ["Due", "Go-live", "Target"];
   var WAIT_CATS = ["Owner or stakeholder", "QA", "Users", "Client", "Management"];
 
@@ -148,6 +159,402 @@
     c.activity.unshift({ when: S.meta.today, who: ui.viewer, text: text });
   }
 
+  // ---------- Projects (F02, F07, D45, D46) ----------
+
+  function pilotFlag(p) {
+    var pl = p && p.planning;
+    if (!pl || !pl.pilot) return "unknown";
+    return pl.pilot;
+  }
+
+  function allowedProjectStages(p) {
+    return PROJECT_STAGES.filter(function (st) {
+      if (st !== "Pilot") return true;
+      var pf = pilotFlag(p);
+      return pf === "yes" || pf === "unknown";
+    });
+  }
+
+  function projectStageOptionsHTML(p) {
+    return allowedProjectStages(p).map(function (st) {
+      return "<option" + (st === p.stage ? " selected" : "") + ">" + esc(st) + "</option>";
+    }).join("");
+  }
+
+  function ensureSystemsList() {
+    if (!S.systems) S.systems = [];
+  }
+
+  function ensureSystemForProject(p) {
+    ensureSystemsList();
+    if (S.systems.some(function (s) { return s.projectId === p.id; })) return;
+    S.systems.push({ id: "sys-" + p.id, name: p.name, projectId: p.id });
+  }
+
+  // Last Mon or Thu before today (D03, F11 default window).
+  function previousStandupDate(todayIso) {
+    var d = toDay(todayIso);
+    for (var i = 1; i <= 10; i++) {
+      var day = fromDay(d - i);
+      var dow = new Date(toDay(day) * 86400000).getUTCDay();
+      if (dow === 1 || dow === 4) return day;
+    }
+    return fromDay(d - 7);
+  }
+
+  function openWorkForProject(projectId) {
+    var tasks = S.cards.filter(function (c) {
+      return c.kind === "task" && c.projectId === projectId && c.stage !== "Live";
+    });
+    var sysIds = (S.systems || []).filter(function (s) { return s.projectId === projectId; })
+      .map(function (s) { return s.id; });
+    var tickets = S.cards.filter(function (c) {
+      return c.kind === "ticket" && c.systemId && sysIds.indexOf(c.systemId) !== -1 &&
+        c.jiraStatus !== "Dropped";
+    });
+    return { tasks: tasks, tickets: tickets };
+  }
+
+  function uatChecklistLabel(p) {
+    var uat = p.planning && p.planning.uat;
+    if (!uat || uat.none || !uat.raw) {
+      return 'Owner accepted <span class="tbc">to confirm</span>';
+    }
+    var raw = String(uat.raw).trim();
+    if (raw === "-" || raw === "N/A") {
+      return 'Owner accepted <span class="tbc">to confirm</span>';
+    }
+    return "UAT sign-off";
+  }
+
+  function DONE_CHECKLIST_TEMPLATE(p) {
+    var open = openWorkForProject(p.id);
+    var openLines = open.tasks.map(function (c) { return c.title; })
+      .concat(open.tickets.map(function (c) { return (c.jiraKey ? c.jiraKey + ": " : "") + c.title; }));
+    var openHtml = openLines.length
+      ? "<ul>" + openLines.map(function (t) { return "<li>" + esc(t) + "</li>"; }).join("") + "</ul>"
+      : "<p class=\"hint\">No open tasks or tickets in the mockup data.</p>";
+    return [
+      { id: "open", label: "Open tasks and tickets closed or handed off", detailHtml: openHtml, auto: true },
+      { id: "uat", label: uatChecklistLabel(p), needsDetail: true },
+      { id: "tickets", label: "Tickets queue system and owner ready", needsDetail: true },
+      { id: "planning", label: "Planning dates still accurate", needsDetail: true },
+      { id: "retro", label: "Retro notes captured", needsDetail: true }
+    ];
+  }
+
+  function formatProjectChangeText(p, entry) {
+    var who = userName(entry.who || ui.viewer);
+    if (entry.kind === "created") return who + " created the project";
+    if (entry.kind === "stage") {
+      return who + " changed stage from " + entry.from + " to " + entry.to;
+    }
+    if (entry.kind === "area") {
+      return who + " moved " + p.name + " from " + entry.from + " to " + entry.to;
+    }
+    if (entry.kind === "pics") {
+      return who + " changed PICs from " + entry.from + " to " + entry.to;
+    }
+    return who + " updated the project";
+  }
+
+  function logProject(p, entry) {
+    p.changeLog = p.changeLog || [];
+    p.changeLog.unshift({
+      when: S.meta.today,
+      who: ui.viewer,
+      kind: entry.kind,
+      from: entry.from,
+      to: entry.to,
+      text: entry.text || formatProjectChangeText(p, entry)
+    });
+  }
+
+  function slugProjectId(name) {
+    var base = String(name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "project";
+    var id = base;
+    var n = 2;
+    while (project(id)) { id = base + "-" + n; n += 1; }
+    return id;
+  }
+
+  function applyProjectStage(p, nextStage) {
+    var prev = p.stage;
+    if (prev === nextStage) return;
+    p.stage = nextStage;
+    if (nextStage === "Completed") {
+      p.area = null;
+      ensureSystemForProject(p);
+    } else if (nextStage === "Pending Handshake") {
+      p.area = null;
+    } else if (BUILD_STAGES.indexOf(nextStage) !== -1) {
+      if (!p.area || p.area === null) p.area = "build";
+      if (p.area === "maintenance" && nextStage !== "Live") p.area = "build";
+    }
+    logProject(p, { kind: "stage", from: prev, to: nextStage });
+  }
+
+  function setProjectStage(p, nextStage, opts) {
+    opts = opts || {};
+    if (nextStage === "Completed" && !opts.fromChecklist) {
+      return { needsChecklist: true };
+    }
+    applyProjectStage(p, nextStage);
+    return { ok: true };
+  }
+
+  function setProjectPics(p, ids) {
+    var uniq = [];
+    ids.forEach(function (id) { if (id && uniq.indexOf(id) === -1) uniq.push(id); });
+    if (!uniq.length) return false;
+    var before = picNames(p);
+    p.pics = uniq;
+    logProject(p, { kind: "pics", from: before, to: picNames(p) });
+    return true;
+  }
+
+  function toggleProjectMaintenance(p) {
+    if (p.stage !== "Live" || (p.area !== "build" && p.area !== "maintenance")) return;
+    var from = p.area === "maintenance" ? "Maintenance" : "Build";
+    var to = p.area === "maintenance" ? "Build" : "Maintenance";
+    p.area = p.area === "maintenance" ? "build" : "maintenance";
+    logProject(p, { kind: "area", from: from, to: to });
+    if (p.area === "maintenance") ensureSystemForProject(p);
+  }
+
+  function createProject(name, picIds) {
+    var p = {
+      id: slugProjectId(name),
+      name: name,
+      area: "build",
+      stage: "Development",
+      pics: picIds && picIds.length ? picIds : [ui.viewer],
+      notInPlanning: true,
+      changeLog: []
+    };
+    S.projects.push(p);
+    logProject(p, { kind: "created", text: userName(ui.viewer) + " created the project" });
+    return p;
+  }
+
+  function projectChangesSinceStandup() {
+    var since = previousStandupDate(S.meta.today);
+    var sinceDay = toDay(since);
+    var rows = [];
+    S.projects.forEach(function (p) {
+      (p.changeLog || []).forEach(function (e) {
+        if (toDay(e.when) >= sinceDay) rows.push({ project: p, entry: e });
+      });
+    });
+    rows.sort(function (a, b) {
+      if (a.entry.when !== b.entry.when) return a.entry.when < b.entry.when ? 1 : -1;
+      return a.project.name.localeCompare(b.project.name);
+    });
+    return { since: since, rows: rows };
+  }
+
+  function projectControlsHTML(p, opts) {
+    opts = opts || {};
+    var ctx = opts.context || "row";
+    var pilotNote = pilotFlag(p) === "unknown"
+      ? ' <span class="pilot-note">Pilot offered: Planning Pilot unknown</span>' : "";
+    var stageRow = '<label class="project-stage-wrap">Project stage <select class="project-stage" data-project-stage data-project-id="' +
+      esc(p.id) + '">' + projectStageOptionsHTML(p) + "</select>" +
+      '<button type="button" class="info" data-project-stage-info="' + esc(p.id) +
+      '" aria-label="Project stage meanings">i</button>' + pilotNote + "</label>";
+    var maint = "";
+    if (p.stage === "Live" && (p.area === "build" || p.area === "maintenance")) {
+      var label = p.area === "maintenance" ? "Move to Build" : "Move to Maintenance";
+      maint = '<button type="button" class="btn btn-ghost btn-sm" data-maint-toggle="' + esc(p.id) + '">' +
+        esc(label) + "</button>";
+    }
+    var picsBlock;
+    if (ctx === "page") {
+      picsBlock = '<fieldset class="field project-pics"><legend>PICs</legend>' +
+        people().map(function (u) {
+          var on = (p.pics || []).indexOf(u.id) !== -1;
+          return '<label class="chk"><input type="checkbox" name="pic" value="' + esc(u.id) + '"' +
+            (on ? " checked" : "") + "> " + esc(u.name) + "</label>";
+        }).join("") + "</fieldset>";
+    } else {
+      picsBlock = '<button type="button" class="btn btn-ghost btn-sm" data-project-pics="' + esc(p.id) +
+        '">Change PICs</button>';
+    }
+    return '<div class="project-controls">' + stageRow + maint + picsBlock + "</div>";
+  }
+
+  function showProjectStageInfo(btn) {
+    closePopover();
+    var pop = document.createElement("div");
+    pop.className = "popover popover-wide";
+    pop.id = "popover";
+    var body = "<p>" + esc(PROJECT_STAGE_NORM) + "</p><ul>" +
+      PROJECT_STAGES.map(function (st) {
+        return "<li><strong>" + esc(st) + "</strong> — " + esc(PROJECT_STAGE_INFO[st]) + "</li>";
+      }).join("") + "</ul>";
+    pop.innerHTML = "<strong>Project stages (F02)</strong>" + body;
+    document.body.appendChild(pop);
+    var r = btn.getBoundingClientRect();
+    pop.style.top = (window.scrollY + r.bottom + 6) + "px";
+    pop.style.left = Math.max(8, Math.min(window.innerWidth - 380, window.scrollX + r.left - 160)) + "px";
+  }
+
+  function openProjectPicsDialog(p) {
+    var body = '<p class="hint">At least one PIC (D45).</p><fieldset class="field">' +
+      people().map(function (u) {
+        var on = (p.pics || []).indexOf(u.id) !== -1;
+        return '<label class="chk"><input type="checkbox" name="pic" value="' + esc(u.id) + '"' +
+          (on ? " checked" : "") + "> " + esc(u.name) + "</label>";
+      }).join("") + "</fieldset>";
+    openDialog({
+      title: "PICs for " + p.name,
+      body: body,
+      ok: "Save",
+      validate: function (form) {
+        return $all('input[name="pic"]:checked', form).length > 0;
+      },
+      onOk: function (form) {
+        var ids = $all('input[name="pic"]:checked', form).map(function (inp) { return inp.value; });
+        setProjectPics(p, ids);
+        render();
+      }
+    });
+  }
+
+  function openNewProjectDialog() {
+    var body = '<label class="field"><span>Project name (required)</span><input type="text" name="name" required></label>' +
+      '<p class="hint">Labelled <span class="tbc" style="border-style:solid">Not in Planning</span> (F06, D45).</p>' +
+      '<fieldset class="field"><legend>PICs (default you)</legend>' +
+      people().map(function (u) {
+        var on = u.id === ui.viewer;
+        return '<label class="chk"><input type="checkbox" name="pic" value="' + esc(u.id) + '"' +
+          (on ? " checked" : "") + "> " + esc(u.name) + "</label>";
+      }).join("") + "</fieldset>";
+    openDialog({
+      title: "New project",
+      body: body,
+      ok: "Create",
+      validate: function (form) {
+        return !!(form.name && form.name.value.trim()) &&
+          $all('input[name="pic"]:checked', form).length > 0;
+      },
+      onOk: function (form) {
+        var pics = $all('input[name="pic"]:checked', form).map(function (inp) { return inp.value; });
+        createProject(form.name.value.trim(), pics);
+        render();
+      }
+    });
+  }
+
+  function openDoneChecklist(p) {
+    var tpl = DONE_CHECKLIST_TEMPLATE(p);
+    var body = tpl.map(function (item, idx) {
+      if (item.auto) {
+        return '<div class="checklist-item">' +
+          '<label class="chk"><input type="checkbox" name="chk-' + esc(item.id) + '" checked disabled> ' +
+          item.label + "</label>" + item.detailHtml + "</div>";
+      }
+      return '<div class="checklist-item"><label class="chk"><input type="checkbox" name="chk-' +
+        esc(item.id) + '"> <span>' + item.label + '</span></label>' +
+        '<label class="field"><span>Detail</span><input type="text" name="detail-' + esc(item.id) +
+        '" placeholder="Optional"></label></div>';
+    }).join("");
+    body = '<p class="hint">You can complete with items unticked (D15). Owner accepted wording: to confirm at the retro.</p>' + body;
+    openDialog({
+      title: "Done checklist — " + p.name,
+      body: body,
+      ok: "Complete anyway",
+      cancel: "Cancel",
+      onCancel: function () {},
+      validate: function () { return true; },
+      onOk: function (form) {
+        var items = tpl.map(function (item) {
+          var chk = $("input[name=\"chk-" + item.id + "\"]", form);
+          var checked = item.auto || (chk && chk.checked);
+          var detailInp = $("input[name=\"detail-" + item.id + "\"]", form);
+          var detail = detailInp ? detailInp.value.trim() : "";
+          return {
+            id: item.id,
+            label: item.label.replace(/<[^>]+>/g, ""),
+            checked: checked,
+            who: checked && !item.auto ? ui.viewer : (item.auto ? ui.viewer : ""),
+            when: checked ? S.meta.today : "",
+            detail: detail
+          };
+        });
+        p.doneChecklist = {
+          completedAt: S.meta.today,
+          completedBy: ui.viewer,
+          items: items
+        };
+        setProjectStage(p, "Completed", { fromChecklist: true });
+        render();
+        if (ui.screen === "project" && ui.projectId === p.id) render();
+      }
+    });
+  }
+
+  function wireProjectControls(root) {
+    if (!root) return;
+    $all(".project-stage", root).forEach(function (sel) {
+      sel.addEventListener("click", function (e) { e.stopPropagation(); });
+      sel.addEventListener("change", function (e) {
+        e.stopPropagation();
+        var p = project(sel.getAttribute("data-project-id"));
+        if (!p) return;
+        var next = sel.value;
+        if (next === p.stage) return;
+        if (next === "Completed") {
+          sel.value = p.stage;
+          openDoneChecklist(p);
+          return;
+        }
+        setProjectStage(p, next);
+        render();
+      });
+    });
+    $all("[data-maint-toggle]", root).forEach(function (btn) {
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var p = project(btn.getAttribute("data-maint-toggle"));
+        if (!p) return;
+        toggleProjectMaintenance(p);
+        render();
+      });
+    });
+    $all("[data-project-pics]", root).forEach(function (btn) {
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var p = project(btn.getAttribute("data-project-pics"));
+        if (p) openProjectPicsDialog(p);
+      });
+    });
+    $all("[data-project-stage-info]", root).forEach(function (btn) {
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        showProjectStageInfo(btn);
+      });
+    });
+    var picsField = $(".project-pics", root);
+    if (picsField) {
+      picsField.addEventListener("change", function () {
+        var p = project(ui.projectId);
+        if (!p) return;
+        var ids = $all('input[name="pic"]:checked', picsField).map(function (inp) { return inp.value; });
+        if (!ids.length) {
+          $all('input[name="pic"]', picsField).forEach(function (inp) {
+            if ((p.pics || []).indexOf(inp.value) !== -1) inp.checked = true;
+          });
+          toast("At least one PIC is required.", "warn");
+          return;
+        }
+        if (setProjectPics(p, ids)) {
+          render();
+        }
+      });
+    }
+  }
+
   // Card date (F09): optional type + YYYY-MM-DD.
   function datePairValid(form) {
     var t = form.dateType ? form.dateType.value : "";
@@ -255,7 +662,18 @@
     form.addEventListener("change", check);
     if (spec.wireForm) spec.wireForm(form);
     check();
+    // Double-submit guard (F07): do not disable OK on click — that blocks <form method="dialog"> submit.
+    var okArmed = false;
+    okBtn.addEventListener("click", function (e) {
+      if (okBtn.disabled) return;
+      if (okArmed) {
+        e.preventDefault();
+        return;
+      }
+      okArmed = true;
+    });
     dlg.onclose = function () {
+      okArmed = false;
       if (dlg.returnValue === "ok") spec.onOk && spec.onOk(form);
       else spec.onCancel && spec.onCancel();
     };
@@ -570,7 +988,7 @@
     var hs = S.projects.filter(function (p) { return p.stage === "Pending Handshake"; });
     html.push('<details class="handshake"><summary>Pending Handshake (' + hs.length + " projects)</summary><ul>" +
       hs.map(function (p) {
-        return "<li>" + esc(p.name) + " <small>" + esc(picNames(p)) + "</small></li>";
+        return "<li>" + projectOpenBtn(p) + " <small>" + esc(picNames(p)) + "</small></li>";
       }).join("") + "</ul></details>");
 
     return '<div class="board" id="board">' + html.join("") + "</div>";
@@ -580,9 +998,11 @@
     opts = opts || {};
     var flags = p.notInPlanning ? ' <span class="tbc" style="border-style:solid">Not in Planning</span>' : "";
     var nameCell = opts.link === false ? esc(p.name) : projectOpenBtn(p);
-    return '<div class="rowhead"><div class="name">' + nameCell + "</div>" +
-      '<div class="meta">PIC: ' + esc(picNames(p)) + "</div>" +
-      '<span class="stage">' + esc(p.stage) + (p.area === "maintenance" ? ", Maintenance" : "") + "</span>" + flags + "</div>";
+    var controls = (p.area === "build" || p.area === "maintenance")
+      ? projectControlsHTML(p, { context: "row" }) : "";
+    return '<div class="rowhead"><div class="name">' + nameCell + flags + "</div>" +
+      '<div class="meta">PIC: ' + esc(picNames(p)) +
+      (p.area === "maintenance" ? " · Maintenance" : "") + "</div>" + controls + "</div>";
   }
 
   function renderBoard() {
@@ -595,6 +1015,7 @@
       '<button type="button" data-group="project" aria-pressed="' + !ui.byPerson + '">By project</button>' +
       '<button type="button" data-group="person" aria-pressed="' + ui.byPerson + '">By person</button></div>' +
       '<label>Dev <select id="dev-filter">' + devOpts + "</select></label>" +
+      '<button type="button" class="btn btn-ghost" id="new-project">New project</button>' +
       '<span class="note">Stuck after ' + S.settings.stuckDays + ' days in a stage <span class="tbc">7 days: to confirm</span></span>' +
       "</div>" +
       '<div class="board-wrap">' + boardHTML() + "</div>";
@@ -650,6 +1071,9 @@
     $all("[data-info]").forEach(function (b) {
       b.addEventListener("click", function (e) { e.stopPropagation(); showInfo(b); });
     });
+    var np = $("#new-project");
+    if (np) np.addEventListener("click", openNewProjectDialog);
+    wireProjectControls($("#board"));
   }
 
   function showInfo(btn) {
@@ -1218,23 +1642,63 @@
       render();
       return;
     }
-    var area = p.area === "maintenance" ? ", Maintenance" : p.area === "build" ? ", Build" : "";
     var flags = p.notInPlanning ? ' <span class="tbc" style="border-style:solid">Not in Planning</span>' : "";
+    var history = (p.changeLog || []);
+    var historyHtml = history.length
+      ? "<ul class=\"project-history\">" + history.map(function (e) {
+        return "<li><small>" + esc(fmt(e.when, true)) + " · " + esc(userName(e.who)) + "</small> " +
+          esc(e.text) + "</li>";
+      }).join("") + "</ul>"
+      : '<p class="hint">No changes logged yet.</p>';
+    var checklistHtml = "";
+    if (p.doneChecklist && p.doneChecklist.items) {
+      checklistHtml = "<ul>" + p.doneChecklist.items.map(function (it) {
+        return "<li>" + (it.checked ? "✓" : "○") + " " + esc(it.label) +
+          (it.detail ? " — " + esc(it.detail) : "") +
+          (it.checked && it.when ? " <small>(" + esc(userName(it.who)) + ", " + esc(fmt(it.when)) + ")</small>" : "") +
+          "</li>";
+      }).join("") + "</ul>";
+    } else if (p.stage === "Completed") {
+      checklistHtml = '<p class="hint">No checklist saved.</p>';
+    }
 
     $("#screen").innerHTML =
       '<div class="toolbar project-toolbar">' +
       '<button type="button" class="btn btn-ghost" id="project-back">Back</button>' +
-      "<h1>" + esc(p.name) + "</h1></div>" +
+      "<h1>" + esc(p.name) + flags + "</h1></div>" +
       '<div class="project-page">' +
-      '<p class="project-meta">PIC: ' + esc(picNames(p)) + " · Stage: " + esc(p.stage) + esc(area) + flags + "</p>" +
+      projectControlsHTML(p, { context: "page" }) +
       '<section class="project-stub"><h2>Planning dates</h2><p class="hint">As written beside parsed dates (F06). Planned for the 17 Dec retro.</p></section>' +
       '<section class="project-stub"><h2>All tasks</h2><p class="hint">Includes Live cards no longer on the board (F01). Planned for the 17 Dec retro.</p></section>' +
       '<section class="project-stub"><h2>Linked tickets</h2><p class="hint">Tickets for this system (F05). Planned for the 17 Dec retro.</p></section>' +
-      '<section class="project-stub"><h2>Project history</h2><p class="hint">Stage, area and PIC changes (D45, D46). Planned for the 17 Dec retro.</p></section>' +
-      '<section class="project-stub"><h2>Done checklist</h2><p class="hint">For Completed projects (F07). Planned for the 17 Dec retro.</p></section>' +
+      '<section><h2>Project history</h2>' + historyHtml + "</section>" +
+      (p.doneChecklist || p.stage === "Completed"
+        ? '<section><h2>Done checklist</h2>' + checklistHtml + "</section>"
+        : '<section class="project-stub"><h2>Done checklist</h2><p class="hint">Shows here after completion (F07).</p></section>') +
       "</div>";
 
     $("#project-back").addEventListener("click", closeProject);
+    wireProjectControls($(".project-page"));
+  }
+
+  // ---------- Standup view (F11, partial) ----------
+
+  function renderStandup() {
+    var digest = projectChangesSinceStandup();
+    var projHtml = digest.rows.length
+      ? "<ul>" + digest.rows.map(function (row) {
+        return "<li><strong>" + esc(row.project.name) + "</strong> — " + esc(row.entry.text) +
+          " <small>(" + esc(userName(row.entry.who)) + ", " + esc(fmt(row.entry.when, true)) + ")</small></li>";
+      }).join("") + "</ul>"
+      : '<p class="hint">No project changes since ' + esc(fmt(digest.since, true)) + ".</p>";
+  var stub = function (title) {
+      return '<section class="standup-stub"><h2>' + esc(title) + '</h2><p class="hint">Planned for the 17 Dec retro (F11).</p></section>';
+    };
+    $("#screen").innerHTML =
+      '<div class="toolbar"><h1>Standup view</h1>' +
+      '<p class="note">Since last standup (' + esc(fmt(digest.since, true)) + "). Other sections are stubbed.</p></div>" +
+      stub("Urgent") + stub("Over the limit") + stub("Stuck") + stub("Waiting on") + stub("By dev") +
+      '<section><h2>Project changes</h2>' + projHtml + "</section>";
   }
 
   // ---------- Shell ----------
@@ -1249,6 +1713,7 @@
     });
     if (ui.screen === "board") renderBoard();
     else if (ui.screen === "timeline") renderTimeline();
+    else if (ui.screen === "standup") renderStandup();
     else if (ui.screen === "tickets") renderTickets();
     else if (ui.screen === "project") renderProject();
     else renderBoard();

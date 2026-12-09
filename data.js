@@ -1,6 +1,7 @@
 /* Mock data (D42). Projects, PICs, Planning dates and most cards come from the Technical Update sheet's
    Planning, Development In Progress and Maintenance tabs. Tickets and a few demo cards are made up.
-   Nothing here is customer data. */
+   Nothing here is customer data.
+   In the mockup session, projects may gain changeLog (D46) and doneChecklist (F07); see app.js helpers. */
 window.MOCK = {
   meta: { today: "2026-12-10", note: "Mockup for the Thu 10 Dec standup. Projects, PICs and dates from the Technical Update sheet; tickets and a few cards are made up. Nothing is saved.", planningRead: "copied on 7 Dec", defaultViewer: "daniell" },
   settings: { wipLimit: 3, stuckDays: 7, liveDropDays: 7 },
@@ -20,13 +21,14 @@ window.MOCK = {
     { id: "sys-risin", name: "Risin", projectId: "risin" },
     { id: "sys-ffh", name: "Field Force Hub", projectId: "ffh" },
     { id: "sys-stocktake-old", name: "Stock Take (Old)", projectId: "stocktake-old" },
-    { id: "sys-cell-order", name: "Cell Order", projectId: "cell-order" }
+    { id: "sys-cell-order", name: "Cell Order", projectId: "cell-order" },
+    { id: "sys-ev-charger", name: "EV Charger", projectId: "ev-charger" }
   ],
   projects: [
     { id: "risin-v2", name: "Risin V2", area: "build", stage: "Development", pics: ["hamidi"], notInPlanning: true },
     { id: "form-engine", name: "Form Engine", area: "build", stage: "UAT", pics: ["daniell"], planning: { start: { raw: "15 Nov 2026", date: "2026-11-15" }, goLive: { raw: "4 Dec 2026", date: "2026-12-04" }, pilot: "yes", quarter: "Q2" } },
     { id: "mr-gaole", name: "Mr Gaole", area: "build", stage: "Development", pics: ["daniell"], planning: { pilot: "unknown" } },
-    { id: "admin-portal", name: "Admin Portal", area: "build", stage: "Development", pics: ["adam"], planning: { start: { raw: "24 Nov 2026", date: "2026-11-24" }, handshake: { raw: "23 Nov 2026", date: "2026-11-23" }, uat: { raw: "2 Dec 2026", date: "2026-12-02" }, goLive: { raw: "4 Dec", date: "2026-12-04" }, devTimeDays: 7, pilot: "yes", quarter: "Q2" } },
+    { id: "admin-portal", name: "Admin Portal", area: "build", stage: "Development", pics: ["adam"], planning: { start: { raw: "24 Nov 2026", date: "2026-11-24" }, handshake: { raw: "23 Nov 2026", date: "2026-11-23" }, uat: { raw: "2 Dec 2026", date: "2026-12-02" }, goLive: { raw: "4 Dec", date: "2026-12-04" }, devTimeDays: 7, pilot: "yes", quarter: "Q2" }, changeLog: [{ when: "2026-12-08", who: "adam", kind: "stage", from: "Pilot", to: "Development", text: "Adam changed stage from Pilot to Development" }] },
     { id: "event-ops", name: "Event Ops", area: "build", stage: "Development", pics: ["adam"], notInPlanning: true },
     { id: "tech-pm", name: "Tech-PM", area: "build", stage: "Development", pics: ["faith"], planning: { start: { raw: "3 Dec 2026", date: "2026-12-03" }, pilot: "unknown" } },
     { id: "medidrop", name: "MediDrop", area: "maintenance", stage: "Live", pics: ["meishuen"] },

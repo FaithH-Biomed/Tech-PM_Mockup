@@ -295,6 +295,41 @@ button, select, input, textarea { font: inherit; color: inherit; }
   border-radius: 10px;
   background: #fff;
 }
+.project-controls {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+.project-stage-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.project-stage-wrap select {
+  font-size: 12px;
+  max-width: 11rem;
+}
+.pilot-note {
+  font-size: 11px;
+  color: var(--ink-soft);
+  font-style: italic;
+}
+.btn-sm {
+  font-size: 12px;
+  padding: 2px 8px;
+  align-self: flex-start;
+}
+.rowhead .project-controls .chk { display: block; margin: 2px 0; }
+.project-page .project-controls { margin-bottom: 20px; }
+.project-history { margin: 0; padding-left: 1.2rem; }
+.standup-stub { margin: 0 16px 12px; }
+.popover-wide { max-width: 360px; }
+.popover-wide ul { margin: 8px 0 0; padding-left: 1.2rem; font-size: 13px; }
+.checklist-item { margin-bottom: 12px; }
+.handshake .proj-open { font-weight: normal; font-size: inherit; }
 .rowhead.urgent { background: var(--urgent-wash); border-left: 6px solid var(--urgent); }
 .rowhead.urgent .name { color: var(--urgent); }
 

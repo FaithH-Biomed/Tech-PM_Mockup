@@ -1,0 +1,910 @@
+/* Tech-PM mockup: Team board (F01) and Timeline (F14).
+   Plain JavaScript, no build step (D42). All data comes from data.js.
+   Nothing is saved: "Reset the mockup" goes back to data.js. */
+
+(function () {
+  "use strict";
+
+  // ---------- Constants from the feature notes ----------
+
+  var STAGES = ["To do", "Working on", "Pending Review", "Pending Testing", "Pending Deploy", "Live"];
+  var PENDING = ["Pending Review", "Pending Testing", "Pending Deploy"];
+  var COUNTED_FOR_STUCK = ["Working on", "Pending Review", "Pending Testing", "Pending Deploy"];
+  var BUILD_STAGES = ["Development", "Pilot", "UAT", "Live"];
+  var WAIT_CATS = ["Owner or stakeholder", "QA", "Users", "Client", "Management"];
+
+  // Stage meanings, from Requirements > Task stages
+  var STAGE_INFO = {
+    "To do": "Each dev's own list of tasks, in the order they choose. Each dev orders only their own cards. Assigned Jira tickets wait in the Tickets queue instead.",
+    "Working on": "Soft limit of 3 tasks per dev. Going over is fine, but mention it at standup.",
+    "Pending Review": "Waiting for owner or stakeholder feedback, e.g. on a mockup or a demo.",
+    "Pending Testing": "Waiting for testing, including UAT by users or QA. Finished but not live yet.",
+    "Pending Deploy": "Approved and waiting to be deployed.",
+    "Live": "Went live. Shown for 7 days, then dropped from the board (7 days: to confirm at the 17 Dec retro)."
+  };
+
+  // ---------- State ----------
+
+  var ORIGINAL = JSON.parse(JSON.stringify(window.MOCK));
+  var S; // working copy
+  var ui = {
+    screen: "board",
+    byPerson: false,
+    devFilter: "",
+    viewer: "",
+    tlGroup: true,
+    tlPic: "",
+    dragId: null
+  };
+
+  function reset() {
+    S = JSON.parse(JSON.stringify(ORIGINAL));
+    if (!ui.viewer) ui.viewer = S.meta.defaultViewer || leadId();
+  }
+
+  // ---------- Helpers ----------
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function $(sel, root) { return (root || document).querySelector(sel); }
+  function $all(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+
+  function toDay(iso) {
+    // days since epoch, UTC, from "YYYY-MM-DD"
+    var p = iso.split("-");
+    return Math.round(Date.UTC(+p[0], +p[1] - 1, +p[2]) / 86400000);
+  }
+  function fromDay(d) {
+    var dt = new Date(d * 86400000);
+    return dt.toISOString().slice(0, 10);
+  }
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function fmt(iso, withYear) {
+    var p = iso.split("-");
+    return (+p[2]) + " " + MONTHS[+p[1] - 1] + (withYear ? " " + p[0] : "");
+  }
+  function today() { return toDay(S.meta.today); }
+
+  function user(id) { return S.users.find(function (u) { return u.id === id; }); }
+  function userName(id) { var u = user(id); return u ? u.name : "Unassigned"; }
+  function leadId() { var l = (S || ORIGINAL).users.find(function (u) { return u.role === "lead"; }); return l ? l.id : ""; }
+  function isLead() { var u = user(ui.viewer); return !!u && u.role === "lead"; }
+  // Everyone who owns and works cards. Daniell is included: he develops as well as leading,
+  // so he has a By person row and the same soft limit (D43). Lead-only powers use isLead().
+  function people() { return S.users.slice(); }
+  function project(id) { return S.projects.find(function (p) { return p.id === id; }); }
+  function system(id) { return (S.systems || []).find(function (s) { return s.id === id; }); }
+  function card(id) { return S.cards.find(function (c) { return c.id === id; }); }
+
+  function picNames(p) {
+    return (p.pics || []).map(userName).join(", ") || "No PIC";
+  }
+
+  function isPending(stage) { return PENDING.indexOf(stage) !== -1; }
+
+  function ageDays(c) { return today() - toDay(c.enteredStage); }
+  function isStuck(c) {
+    if (COUNTED_FOR_STUCK.indexOf(c.stage) === -1) return false;
+    if (c.kind === "ticket" && !c.pickedUp) return false;
+    return ageDays(c) > S.settings.stuckDays;
+  }
+
+  // An urgent ticket shows in the Urgent row only while it's open in Jira (D40)
+  function ticketOpen(c) { return ["KIV", "Dropped"].indexOf(c.jiraStatus) === -1; }
+
+  function onBoard(c) {
+    if (c.kind === "ticket" && !(c.urgent && ticketOpen(c))) return false; // D21, D34, D40
+    if (c.stage === "Live" && today() - toDay(c.enteredStage) > S.settings.liveDropDays) return false;
+    return true;
+  }
+
+  // Which row a card sits in: "urgent", "p:<project>" or, by person, "u:<owner>"
+  function rowOf(c) {
+    if (c.urgent) return "urgent";
+    var p = project(c.projectId);
+    if (ui.byPerson && p && p.area === "build") return "u:" + (c.owner || "none");
+    return "p:" + c.projectId;
+  }
+
+  // Soft limit count (F03): owned cards in Working on in the Build area, not urgent,
+  // plus picked-up tickets in Working on that aren't urgent (D21, D31, D34).
+  function wipCount(uid) {
+    return S.cards.filter(function (c) {
+      if (c.owner !== uid || c.stage !== "Working on" || c.urgent) return false;
+      if (c.kind === "ticket") return !!c.pickedUp;
+      var p = project(c.projectId);
+      return p && p.area === "build";
+    }).length;
+  }
+  function counterClass(n) {
+    var lim = S.settings.wipLimit;
+    return n > lim ? "over" : n === lim ? "at" : "";
+  }
+
+  function log(c, text) {
+    c.activity = c.activity || [];
+    c.activity.unshift({ when: S.meta.today, who: ui.viewer, text: text });
+  }
+
+  function toast(msg, kind) {
+    var t = document.createElement("div");
+    t.className = "toast" + (kind ? " " + kind : "");
+    t.textContent = msg;
+    $("#toasts").appendChild(t);
+    setTimeout(function () { t.remove(); }, 4200);
+  }
+
+  // ---------- Dialog helper ----------
+
+  // spec: { title, body (HTML), ok, cancel, validate(form) -> bool, onOk(form) }
+  function openDialog(spec) {
+    var dlg = $("#dialog");
+    dlg.innerHTML =
+      '<form method="dialog">' +
+      "<h2>" + esc(spec.title) + "</h2>" +
+      (spec.body || "") +
+      '<div class="actions">' +
+      '<button class="btn" value="cancel" formnovalidate>' + esc(spec.cancel || "Cancel") + "</button>" +
+      '<button class="btn primary" value="ok" id="dlg-ok">' + esc(spec.ok || "OK") + "</button>" +
+      "</div></form>";
+    var form = $("form", dlg);
+    var okBtn = $("#dlg-ok", dlg);
+    function check() { if (spec.validate) okBtn.disabled = !spec.validate(form); }
+    form.addEventListener("input", check);
+    form.addEventListener("change", check);
+    check();
+    dlg.onclose = function () {
+      if (dlg.returnValue === "ok") spec.onOk && spec.onOk(form);
+      else spec.onCancel && spec.onCancel();
+    };
+    dlg.returnValue = "";
+    dlg.showModal();
+    var first = $("input, select", form);
+    if (first) first.focus();
+  }
+
+  // ---------- Moves ----------
+
+  // Ask "waiting on" when a card moves into a Pending stage (F09)
+  function askWaiting(c, stage, done) {
+    var cur = c.waitingOn || {};
+    var opts = WAIT_CATS.map(function (cat) {
+      return '<label><input type="radio" name="cat" value="' + esc(cat) + '"' +
+        (cur.cat === cat ? " checked" : "") + " required> " + esc(cat) + "</label>";
+    }).join("");
+    openDialog({
+      title: "Who is “" + c.title + "” waiting on?",
+      body:
+        '<p class="hint">Moving it to ' + esc(stage) + ".</p>" +
+        '<fieldset class="opts"><legend>Waiting on (required)</legend>' + opts + "</fieldset>" +
+        '<label class="field"><span>Name (optional)</span><input type="text" name="name" value="' +
+        esc(cur.name || "") + '" placeholder="e.g. Shin, or the QA team"></label>',
+      ok: "Move card",
+      validate: function (f) { return !!f.querySelector("input[name=cat]:checked"); },
+      onOk: function (f) {
+        done({ cat: f.querySelector("input[name=cat]:checked").value, name: f.name.value.trim() });
+      }
+    });
+  }
+
+  // "User confirmed?" when a picked-up ticket moves to Live (F04, D25)
+  function askUserConfirmed(c, done) {
+    openDialog({
+      title: "User confirmed?",
+      body: '<p>Has the user confirmed the fix for ' + esc(c.jiraKey) + "? BPO usually posts this as a Jira comment.</p>" +
+        '<label class="field"><span>Link to BPO’s comment (optional)</span><input type="text" name="link"></label>' +
+        '<p class="hint">Write-back to Jira is off, so you’ll still close ' + esc(c.jiraKey) + " in Jira yourself.</p>",
+      ok: "Yes, move to Live",
+      cancel: "No, keep in Pending Testing",
+      onOk: function () { done(true); },
+      onCancel: function () { done(false); }
+    });
+  }
+
+  function setStage(c, stage, waiting) {
+    var from = c.stage;
+    c.stage = stage;
+    c.enteredStage = S.meta.today;
+    if (isPending(stage)) c.waitingOn = waiting;
+    else c.waitingOn = null;
+    var mover = userName(ui.viewer);
+    log(c, mover + " moved it from " + from + " to " + stage +
+      (c.owner && c.owner !== ui.viewer ? " (" + userName(c.owner) + "’s card)" : ""));
+  }
+
+  function afterMove(c) {
+    if (c.stage === "Working on" && c.owner && !c.urgent) {
+      var n = wipCount(c.owner);
+      if (n > S.settings.wipLimit) {
+        var who = c.owner === ui.viewer ? "You’re" : userName(c.owner) + " is";
+        toast(who + " at " + n + " of " + S.settings.wipLimit + ", mention it at standup.", "warn");
+      }
+    }
+    render();
+  }
+
+  // Change a card's stage, asking what the notes say to ask. cb(true) when it moved.
+  function moveStage(c, stage, cb) {
+    cb = cb || function () {};
+    if (stage === c.stage) { cb(false); return; }
+    if (c.kind === "ticket" && stage === "Live" && c.pickedUp) {
+      askUserConfirmed(c, function (yes) {
+        if (yes) {
+          setStage(c, "Live");
+          c.openInJira = true;
+          log(c, userName(ui.viewer) + " answered User confirmed: yes");
+          toast(c.jiraKey + " is Live here. Open it in Jira to close it.");
+        } else if (c.stage !== "Pending Testing") {
+          setStage(c, "Pending Testing", { cat: "Users", name: "" });
+        } else {
+          c.waitingOn = { cat: "Users", name: "" };
+        }
+        afterMove(c); cb(yes);
+      });
+      return;
+    }
+    if (isPending(stage)) {
+      askWaiting(c, stage, function (w) { setStage(c, stage, w); afterMove(c); cb(true); });
+      return;
+    }
+    setStage(c, stage);
+    afterMove(c);
+    cb(true);
+  }
+
+  function refuse(cell, msg) {
+    if (cell) {
+      cell.classList.remove("refused");
+      void cell.offsetWidth;
+      cell.classList.add("refused");
+    }
+    toast(msg, "no");
+  }
+
+  // The drop rules: F01, D23, D32, D36, D38
+  function dropRule(c, targetRow) {
+    var from = rowOf(c);
+    if (targetRow === from) return { ok: true };
+    var lead = isLead();
+    if (targetRow === "urgent") {
+      if (!lead) return { ok: false, msg: "Only Daniell can move cards into Urgent." };
+      return { ok: true, tick: true };
+    }
+    if (from === "urgent") {
+      if (!lead) return { ok: false, msg: "Only Daniell can move cards out of Urgent." };
+      if (c.kind === "ticket") return { ok: false, msg: "An urgent ticket isn’t dragged out. Untick Urgent on the card to send it back to the Tickets queue." };
+      if (targetRow.indexOf("u:") === 0) return { ok: false, msg: "Switch to By project to take a card out of Urgent." };
+      var targetProject = targetRow.slice(2);
+      if (!c.projectId) return { ok: true, untick: true, pick: targetProject };
+      if (c.projectId === targetProject) return { ok: true, untick: true };
+      return { ok: false, msg: "This card belongs to " + project(c.projectId).name + ". Drop it on that row." };
+    }
+    if (targetRow.indexOf("u:") === 0) return { ok: false, msg: "The owner changes on the back of the card, not by dragging." };
+    return { ok: false, msg: "Cards stay in their project’s row. To change the project, open the card." };
+  }
+
+  function handleDrop(c, targetRow, stage, cell) {
+    var rule = dropRule(c, targetRow);
+    if (!rule.ok) { refuse(cell, rule.msg); return; }
+    if (rule.tick) {
+      c.urgent = true;
+      log(c, userName(ui.viewer) + " ticked Urgent");
+      if (stage !== c.stage) moveStage(c, stage); else render();
+      return;
+    }
+    if (rule.untick) {
+      var finish = function () {
+        c.urgent = false;
+        log(c, userName(ui.viewer) + " unticked Urgent");
+        if (stage !== c.stage) moveStage(c, stage); else render();
+      };
+      if (rule.pick) {
+        pickProject(c, rule.pick, finish);
+      } else finish();
+      return;
+    }
+    moveStage(c, stage);
+  }
+
+  // Project picker for an urgent task with no project (D26, D36)
+  function pickProject(c, preselect, done) {
+    var opts = S.projects.filter(function (p) { return p.area === "build" || p.area === "maintenance"; })
+      .map(function (p) {
+        return '<option value="' + esc(p.id) + '"' + (p.id === preselect ? " selected" : "") + ">" + esc(p.name) + "</option>";
+      }).join("");
+    openDialog({
+      title: "Which project is “" + c.title + "” for?",
+      body: '<p class="hint">It leaves Urgent and goes to that project’s row.</p>' +
+        '<label class="field"><span>Project</span><select name="proj" required>' +
+        (preselect ? "" : '<option value="">Choose a project</option>') + opts + "</select></label>",
+      ok: "Move to project",
+      validate: function (f) { return !!f.proj.value; },
+      onOk: function (f) {
+        c.projectId = f.proj.value;
+        log(c, userName(ui.viewer) + " set the project to " + project(c.projectId).name);
+        done();
+      }
+    });
+  }
+
+  // ---------- Board ----------
+
+  function cardHTML(c) {
+    var p = project(c.projectId);
+    var sys = system(c.systemId);
+    var t = today();
+    var parts = [];
+    parts.push('<div class="title">' + esc(c.title) + "</div>");
+    if (ui.byPerson || c.urgent) {
+      var where = p ? p.name : sys ? sys.name : c.kind === "ticket" ? "No system yet" : "No project";
+      parts.push('<div class="proj">' + esc(where) + "</div>");
+    }
+    if (c.jiraKey) {
+      parts.push('<div class="row"><span></span><span class="key">' + esc(c.jiraKey) + "</span></div>");
+    }
+    if (c.date) {
+      var d = toDay(c.date.value) - t;
+      var rel = d < 0 ? "overdue" : d === 0 ? "today" : d <= 7 ? "in " + d + (d === 1 ? " day" : " days") : "";
+      var cls = d < 0 ? "overdue" : d <= 7 ? "soon" : "";
+      parts.push('<div class="when ' + cls + '">' + esc(c.date.type) + " " + esc(fmt(c.date.value)) +
+        (rel ? " (" + rel + ")" : "") + "</div>");
+    }
+    if (c.waitingOn && isPending(c.stage)) {
+      parts.push('<div class="wait">Waiting on: ' + esc(c.waitingOn.cat) +
+        (c.waitingOn.name ? " (" + esc(c.waitingOn.name) + ")" : "") + "</div>");
+    }
+    if (c.openInJira) parts.push('<div class="wait">Open in Jira to close</div>');
+    var age = ageDays(c);
+    var stuck = isStuck(c);
+    var badge = c.urgent ? '<span class="badge urgent">Urgent</span>'
+      : c.kind === "ticket" ? '<span class="badge ticket">Ticket</span>'
+      : p && p.area === "maintenance" ? '<span class="badge maint">Maintenance</span>' : "";
+    parts.push('<div class="row"><span class="age' + (stuck ? " stuck" : "") + '" title="' +
+      (stuck ? "Stuck: over " + S.settings.stuckDays + " days in this stage" : "Days in this stage") + '">' +
+      age + "d in stage" + (stuck ? ", stuck" : "") + "</span>" + badge + "</div>");
+    var who = c.owner
+      ? '<span title="' + esc(userName(c.owner)) + '">' + esc(user(c.owner).initials) + "</span>"
+      : '<span class="unassigned" title="No Jira assignee yet">Unassigned</span>';
+    (c.helpers || []).forEach(function (h) {
+      who += '<span title="Helper: ' + esc(userName(h)) + '">+' + esc(user(h).initials) + "</span>";
+    });
+    parts.push('<div class="who">' + who + "</div>");
+    return '<button type="button" class="card" draggable="true" data-card="' + esc(c.id) + '" aria-label="' +
+      esc(c.title + ", " + c.stage + ". Open the card") + '">' + parts.join("") + "</button>";
+  }
+
+  function visibleByFilter(c) {
+    if (!ui.devFilter) return true;
+    return c.owner === ui.devFilter || (c.helpers || []).indexOf(ui.devFilter) !== -1;
+  }
+
+  function cellsHTML(rowKey, cards, opts) {
+    opts = opts || {};
+    return STAGES.map(function (stage) {
+      var inCell = cards.filter(function (c) { return c.stage === stage; })
+        .sort(function (a, b) {
+          var oa = userName(a.owner), ob = userName(b.owner);
+          if (oa !== ob) return oa < ob ? -1 : 1;
+          return (a.order || 0) - (b.order || 0);
+        });
+      var add = "";
+      if (stage === "To do" && opts.canAdd) {
+        add = '<button type="button" class="add" data-add="' + esc(rowKey) + '">+ Add card</button>';
+      }
+      return '<div class="cell' + (opts.urgent ? " urgent" : "") + '" data-row="' + esc(rowKey) + '" data-stage="' + esc(stage) + '">' +
+        inCell.map(cardHTML).join("") + add + "</div>";
+    }).join("");
+  }
+
+  function boardHTML() {
+    var cards = S.cards.filter(onBoard).filter(visibleByFilter);
+    var html = [];
+
+    html.push('<div class="colhead corner">' + (ui.byPerson ? "Person" : "Project") + "</div>");
+    STAGES.forEach(function (st) {
+      html.push('<div class="colhead"><span>' + esc(st) + '</span><button type="button" class="info" data-info="' +
+        esc(st) + '" aria-label="What ' + esc(st) + ' means">i</button></div>');
+    });
+
+    // Urgent
+    var urgent = cards.filter(function (c) { return rowOf(c) === "urgent"; });
+    html.push('<div class="area"><span class="stick">Urgent <small>Only Daniell adds or moves cards here. Doesn’t count toward the limit.</small></span></div>');
+    html.push('<div class="rowhead urgent"><div class="name">Urgent</div><div class="meta">' +
+      urgent.length + (urgent.length === 1 ? " card" : " cards") + "</div></div>");
+    html.push(cellsHTML("urgent", urgent, { urgent: true, canAdd: isLead() }));
+
+    // Build area
+    html.push('<div class="area"><span class="stick">Build <small>' +
+      (ui.byPerson ? "Grouped by owner. Counter: cards in Working on against the soft limit of " + S.settings.wipLimit + "."
+        : "One row per project in Development, Pilot, UAT or Live.") + "</small></span></div>");
+    if (ui.byPerson) {
+      people().forEach(function (u) {
+        var key = "u:" + u.id;
+        var mine = cards.filter(function (c) { return rowOf(c) === key; });
+        if (ui.devFilter && ui.devFilter !== u.id) return;
+        var n = wipCount(u.id);
+        html.push('<div class="rowhead"><div class="name">' + esc(u.name) +
+          '<span class="counter ' + counterClass(n) + '" title="Working on, against the soft limit">' + n + "/" + S.settings.wipLimit + "</span></div>" +
+          '<div class="meta">Includes picked-up tickets in Working on</div></div>');
+        html.push(cellsHTML(key, mine, {}));
+      });
+    } else {
+      S.projects.filter(function (p) { return p.area === "build" && BUILD_STAGES.indexOf(p.stage) !== -1; })
+        .forEach(function (p) {
+          var key = "p:" + p.id;
+          var mine = cards.filter(function (c) { return rowOf(c) === key; });
+          if (ui.devFilter && !mine.length) return;
+          html.push(projectHead(p));
+          html.push(cellsHTML(key, mine, { canAdd: true }));
+        });
+    }
+
+    // Maintenance area
+    html.push('<div class="area"><span class="stick">Maintenance <small>Live systems that still get regular updates.</small>' +
+      '<span class="tbc" title="F03 open question">Whether Working on here counts toward the limit: to confirm</span></span></div>');
+    S.projects.filter(function (p) { return p.area === "maintenance"; }).forEach(function (p) {
+      var key = "p:" + p.id;
+      var mine = cards.filter(function (c) { return rowOf(c) === key; });
+      if (ui.devFilter && !mine.length) return;
+      html.push(projectHead(p));
+      html.push(cellsHTML(key, mine, { canAdd: true }));
+    });
+
+    // Pending Handshake
+    var hs = S.projects.filter(function (p) { return p.stage === "Pending Handshake"; });
+    html.push('<details class="handshake"><summary>Pending Handshake (' + hs.length + " projects)</summary><ul>" +
+      hs.map(function (p) {
+        return "<li>" + esc(p.name) + " <small>" + esc(picNames(p)) + "</small></li>";
+      }).join("") + "</ul></details>");
+
+    return '<div class="board" id="board">' + html.join("") + "</div>";
+  }
+
+  function projectHead(p) {
+    var flags = p.notInPlanning ? ' <span class="tbc" style="border-style:solid">Not in Planning</span>' : "";
+    return '<div class="rowhead"><div class="name">' + esc(p.name) + "</div>" +
+      '<div class="meta">PIC: ' + esc(picNames(p)) + "</div>" +
+      '<span class="stage">' + esc(p.stage) + (p.area === "maintenance" ? ", Maintenance" : "") + "</span>" + flags + "</div>";
+  }
+
+  function renderBoard() {
+    var devOpts = '<option value="">All devs</option>' + people().map(function (u) {
+      return '<option value="' + esc(u.id) + '"' + (ui.devFilter === u.id ? " selected" : "") + ">" + esc(u.name) + "</option>";
+    }).join("");
+    $("#screen").innerHTML =
+      '<div class="toolbar"><h1>Team board</h1>' +
+      '<div class="seg" role="group" aria-label="Group rows">' +
+      '<button type="button" data-group="project" aria-pressed="' + !ui.byPerson + '">By project</button>' +
+      '<button type="button" data-group="person" aria-pressed="' + ui.byPerson + '">By person</button></div>' +
+      '<label>Dev <select id="dev-filter">' + devOpts + "</select></label>" +
+      '<span class="note">Stuck after ' + S.settings.stuckDays + ' days in a stage <span class="tbc">7 days: to confirm</span></span>' +
+      "</div>" +
+      '<div class="board-wrap">' + boardHTML() + "</div>";
+    wireBoard();
+  }
+
+  function wireBoard() {
+    $all("[data-group]").forEach(function (b) {
+      b.addEventListener("click", function () { ui.byPerson = b.dataset.group === "person"; render(); });
+    });
+    $("#dev-filter").addEventListener("change", function (e) { ui.devFilter = e.target.value; render(); });
+
+    $all(".card").forEach(function (el) {
+      el.addEventListener("click", function () { openCard(el.dataset.card); });
+      el.addEventListener("dragstart", function (e) {
+        ui.dragId = el.dataset.card;
+        el.classList.add("dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", ui.dragId);
+      });
+      el.addEventListener("dragend", function () {
+        el.classList.remove("dragging");
+        ui.dragId = null;
+        $all(".cell").forEach(function (c) { c.classList.remove("drop-ok", "drop-no"); });
+      });
+    });
+
+    $all(".cell").forEach(function (cell) {
+      cell.addEventListener("dragover", function (e) {
+        if (!ui.dragId) return;
+        e.preventDefault();
+        var ok = dropRule(card(ui.dragId), cell.dataset.row).ok;
+        cell.classList.toggle("drop-ok", ok);
+        cell.classList.toggle("drop-no", !ok);
+        // Keep "move" even when refused, so the drop fires and the reason shows
+        e.dataTransfer.dropEffect = "move";
+      });
+      cell.addEventListener("dragleave", function () { cell.classList.remove("drop-ok", "drop-no"); });
+      cell.addEventListener("drop", function (e) {
+        e.preventDefault();
+        cell.classList.remove("drop-ok", "drop-no");
+        var c = card(ui.dragId || e.dataTransfer.getData("text/plain"));
+        if (c) handleDrop(c, cell.dataset.row, cell.dataset.stage, cell);
+      });
+    });
+
+    $all("[data-add]").forEach(function (b) {
+      b.addEventListener("click", function () { addCard(b.dataset.add); });
+    });
+    $all("[data-info]").forEach(function (b) {
+      b.addEventListener("click", function (e) { e.stopPropagation(); showInfo(b); });
+    });
+  }
+
+  function showInfo(btn) {
+    closePopover();
+    var st = btn.dataset.info;
+    var pop = document.createElement("div");
+    pop.className = "popover";
+    pop.id = "popover";
+    pop.innerHTML = "<strong>" + esc(st) + "</strong><p>" + esc(STAGE_INFO[st]) + "</p>";
+    document.body.appendChild(pop);
+    var r = btn.getBoundingClientRect();
+    pop.style.top = (window.scrollY + r.bottom + 6) + "px";
+    pop.style.left = Math.max(8, Math.min(window.innerWidth - 316, window.scrollX + r.left - 140)) + "px";
+  }
+  function closePopover() { var p = $("#popover"); if (p) p.remove(); }
+  document.addEventListener("click", closePopover);
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") { closePopover(); closeDrawer(); } });
+
+  // Add a card (F01, F09, D26)
+  function addCard(rowKey) {
+    var urgent = rowKey === "urgent";
+    var p = urgent ? null : project(rowKey.slice(2));
+    var defOwner = p ? (p.pics.indexOf(ui.viewer) !== -1 ? ui.viewer : p.pics[0]) : "";
+    var body = '<label class="field"><span>Title (required)</span><input type="text" name="title" required></label>';
+    if (urgent) {
+      body += '<label class="field"><span>Owner (required)</span><select name="owner"><option value="">Choose who does it</option>' +
+        people().map(function (u) { return '<option value="' + esc(u.id) + '">' + esc(u.name) + "</option>"; }).join("") +
+        "</select></label>" +
+        '<label class="field"><span>Project (optional)</span><select name="proj"><option value="">No project</option>' +
+        S.projects.filter(function (x) { return x.area; }).map(function (x) {
+          return '<option value="' + esc(x.id) + '">' + esc(x.name) + "</option>";
+        }).join("") + "</select></label>";
+    } else {
+      body += '<p class="hint">Owner: ' + esc(userName(defOwner)) +
+        (defOwner === ui.viewer ? " (you, as a PIC of " + esc(p.name) + ")" : " (first PIC of " + esc(p.name) + ")") +
+        ". You can change it on the card.</p>";
+    }
+    openDialog({
+      title: urgent ? "New urgent card" : "New card for " + p.name,
+      body: body,
+      ok: "Add card",
+      validate: function (f) { return f.title.value.trim() && (!urgent || f.owner.value); },
+      onOk: function (f) {
+        var c = {
+          id: "new-" + Date.now(),
+          kind: "task",
+          title: f.title.value.trim(),
+          projectId: urgent ? (f.proj.value || null) : p.id,
+          urgent: urgent,
+          stage: "To do",
+          owner: urgent ? f.owner.value : defOwner,
+          helpers: [],
+          date: null,
+          waitingOn: null,
+          enteredStage: S.meta.today,
+          unplanned: urgent,
+          order: 999,
+          notes: "",
+          links: [],
+          activity: []
+        };
+        log(c, userName(ui.viewer) + " added it");
+        S.cards.push(c);
+        render();
+      }
+    });
+  }
+
+  // ---------- Back of the card (F09) ----------
+
+  function openCard(id) {
+    var c = card(id);
+    if (!c) return;
+    var p = project(c.projectId);
+    var sys = system(c.systemId);
+    var lead = isLead();
+    var canProject = c.kind === "task" && (lead || c.owner === ui.viewer);
+
+    var projField;
+    if (c.kind === "ticket") {
+      projField = '<div class="field"><span>System</span><div class="ro">' + esc(sys ? sys.name : "Unlinked") + "</div></div>";
+    } else {
+      var opts = (c.urgent ? '<option value="">No project</option>' : "") +
+        S.projects.filter(function (x) { return x.area; }).map(function (x) {
+          return '<option value="' + esc(x.id) + '"' + (x.id === c.projectId ? " selected" : "") + ">" + esc(x.name) + "</option>";
+        }).join("");
+      projField = '<label class="field"><span>Project' + (p ? " (" + (p.area === "maintenance" ? "Maintenance" : "Build") + " area)" : "") +
+        '</span><select id="f-project"' + (canProject ? "" : " disabled") + ">" + opts + "</select>" +
+        (canProject ? '<span class="hint">Changing it is logged. Cards don’t change project by dragging.</span>'
+          : '<span class="hint">Only the owner or Daniell can change it.</span>') + "</label>";
+    }
+
+    var stageOpts = STAGES.map(function (s) {
+      return "<option" + (s === c.stage ? " selected" : "") + ">" + esc(s) + "</option>";
+    }).join("");
+
+    var owner = c.owner ? esc(userName(c.owner))
+      : 'Unassigned <span class="hint">(the BA assigns it in Jira)</span>';
+    if (c.kind === "ticket" && c.owner) owner += ' <span class="hint">(from the Jira assignee)</span>';
+
+    var auto = c.kind === "ticket" || c.urgent;
+    var html =
+      '<div class="scrim" id="scrim"></div>' +
+      '<aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="d-title">' +
+      '<header><button type="button" class="close" id="d-close">Close</button>' +
+      '<h2 id="d-title">' + esc(c.title) + "</h2>" +
+      '<div class="hint">' + (c.jiraKey ? '<span class="key">' + esc(c.jiraKey) + "</span> " : "") +
+      esc(c.kind === "ticket" ? "Ticket" : "Task") + "</div></header>" +
+      '<div class="body">' +
+      projField +
+      '<label class="field"><span>Stage</span><select id="f-stage">' + stageOpts + "</select></label>" +
+      '<div class="field"><span>Owner</span><div class="ro">' + owner +
+      ((c.helpers || []).length ? ", helpers: " + c.helpers.map(userName).map(esc).join(", ") : "") + "</div></div>" +
+      (c.date ? '<div class="field"><span>Date</span><div class="ro">' + esc(c.date.type) + " " + esc(fmt(c.date.value, true)) + "</div></div>" : "") +
+      (c.waitingOn && isPending(c.stage) ? '<div class="field"><span>Waiting on</span><div class="ro">' + esc(c.waitingOn.cat) +
+        (c.waitingOn.name ? " (" + esc(c.waitingOn.name) + ")" : "") + "</div></div>" : "") +
+      '<label class="check"><input type="checkbox" id="f-urgent"' + (c.urgent ? " checked" : "") + (lead ? "" : " disabled") + "> Urgent" +
+      (lead ? "" : ' <span class="hint">(only Daniell changes this)</span>') + "</label>" +
+      '<label class="check"><input type="checkbox" id="f-unplanned"' + (auto || c.unplanned ? " checked" : "") + (auto ? " disabled" : "") + "> Unplanned" +
+      (auto ? ' <span class="hint">(automatic for tickets and urgent cards)</span>' : "") + "</label>" +
+      '<label class="field"><span>Notes</span><textarea id="f-notes">' + esc(c.notes || "") + "</textarea></label>" +
+      ((c.links || []).length ? '<div class="field"><span>Links</span><ul class="links">' + c.links.map(function (l) {
+        return "<li>" + esc(l) + "</li>";
+      }).join("") + "</ul></div>" : "") +
+      (c.kind === "ticket" && c.jira ? '<div class="field"><span>From Jira</span><div class="ro">' + esc(c.jira.description || "") +
+        (c.jira.comments || []).map(function (m) { return '<p class="hint">' + esc(m) + "</p>"; }).join("") + "</div></div>" : "") +
+      '<div class="field"><span>Activity</span><ul class="activity">' + (c.activity || []).map(function (a) {
+        return "<li><time>" + esc(fmt(a.when)) + "</time>" + esc(a.text) + "</li>";
+      }).join("") + "</ul></div>" +
+      "</div></aside>";
+    $("#drawer-root").innerHTML = html;
+    $("#d-close").focus();
+
+    $("#d-close").addEventListener("click", closeDrawer);
+    $("#scrim").addEventListener("click", closeDrawer);
+    $("#f-notes").addEventListener("change", function (e) { c.notes = e.target.value; });
+    $("#f-unplanned").addEventListener("change", function (e) { c.unplanned = e.target.checked; });
+
+    $("#f-stage").addEventListener("change", function (e) {
+      var target = e.target.value;
+      moveStage(c, target, function () { openCard(c.id); });
+    });
+
+    var fp = $("#f-project");
+    if (fp) fp.addEventListener("change", function (e) {
+      var before = p ? p.name : "no project";
+      var v = e.target.value || null;
+      if (!v && !c.urgent) { e.target.value = c.projectId; return; }
+      c.projectId = v;
+      log(c, userName(ui.viewer) + " changed the project from " + before + " to " + (v ? project(v).name : "no project"));
+      render();
+      openCard(c.id);
+    });
+
+    $("#f-urgent").addEventListener("change", function (e) {
+      if (e.target.checked) {
+        c.urgent = true;
+        log(c, userName(ui.viewer) + " ticked Urgent");
+        render(); openCard(c.id);
+        return;
+      }
+      if (c.kind === "ticket") {
+        c.urgent = false;
+        log(c, userName(ui.viewer) + " unticked Urgent");
+        toast(c.jiraKey + " is back in the Tickets queue only.");
+        closeDrawer(); render();
+        return;
+      }
+      if (!c.projectId) {
+        e.target.checked = true;
+        pickProject(c, "", function () {
+          c.urgent = false;
+          log(c, userName(ui.viewer) + " unticked Urgent");
+          render(); openCard(c.id);
+        });
+        return;
+      }
+      c.urgent = false;
+      log(c, userName(ui.viewer) + " unticked Urgent");
+      render(); openCard(c.id);
+    });
+  }
+
+  function closeDrawer() { $("#drawer-root").innerHTML = ""; }
+
+  // ---------- Timeline (F14) ----------
+
+  var PX_PER_DAY = 3.2;
+
+  function tlRange(rows) {
+    var min = Infinity, max = -Infinity;
+    rows.forEach(function (r) {
+      ["start", "handshake", "uat", "goLive"].forEach(function (k) {
+        var d = r.planning[k];
+        if (d && d.date) { min = Math.min(min, toDay(d.date)); max = Math.max(max, toDay(d.date)); }
+      });
+    });
+    var t = today();
+    min = Math.min(min, t - 30);
+    max = Math.max(max, t + 60) + 60;
+    var a = fromDay(min).split("-"), b = fromDay(max).split("-");
+    var start = toDay(a[0] + "-" + a[1] + "-01");
+    var endMonth = new Date(Date.UTC(+b[0], +b[1], 1));
+    return { start: start, end: Math.round(endMonth.getTime() / 86400000) };
+  }
+
+  function segments(pl) {
+    var segs = [];
+    var hs = pl.handshake && pl.handshake.date ? pl.handshake : null;
+    var uat = pl.uat && pl.uat.date ? pl.uat : null;
+    var gl = pl.goLive && pl.goLive.date ? pl.goLive : null;
+    if (hs) {
+      var devEnd = uat ? uat : (pl.devTimeDays ? { date: fromDay(toDay(hs.date) + pl.devTimeDays), approx: true } : null);
+      if (!devEnd && gl) devEnd = gl;
+      if (devEnd) segs.push({ cls: "dev", from: hs, to: devEnd, label: "Development" });
+    }
+    if (uat && gl) segs.push({ cls: "uat", from: uat, to: gl, label: "UAT" });
+    if (gl) segs.push({ cls: "live", from: gl, to: { date: fromDay(toDay(gl.date) + 45) }, label: "Live" });
+    // A date before the one it follows (a "check date" case) can't draw a segment
+    return segs.filter(function (s) { return toDay(s.to.date) > toDay(s.from.date); });
+  }
+
+  function checkDate(pl) {
+    if (!pl.start || !pl.start.date) return [];
+    var s = toDay(pl.start.date);
+    var out = [];
+    [["handshake", "Handshake"], ["uat", "UAT"], ["goLive", "Go Live"]].forEach(function (k) {
+      var d = pl[k[0]];
+      if (d && d.date && toDay(d.date) < s) out.push(k[1] + " " + fmt(d.date, true) + " is before the Start Date " + fmt(pl.start.date, true));
+    });
+    return out;
+  }
+
+  function unparsed(pl) {
+    var out = [];
+    [["handshake", "Handshake"], ["uat", "UAT"], ["goLive", "Go Live"]].forEach(function (k) {
+      var d = pl[k[0]];
+      if (d && d.raw && !d.date && !d.none) out.push(k[1] + ": “" + d.raw + "”");
+    });
+    return out;
+  }
+
+  function renderTimeline() {
+    var withPlanning = S.projects.filter(function (p) { return p.planning; });
+    var filtered = withPlanning.filter(function (p) { return !ui.tlPic || (p.pics || []).indexOf(ui.tlPic) !== -1; });
+    var drawn = filtered.filter(function (p) { return segments(p.planning).length; });
+    var noDates = filtered.filter(function (p) { return !segments(p.planning).length; })
+      .concat(S.projects.filter(function (p) { return !p.planning && (!ui.tlPic || (p.pics || []).indexOf(ui.tlPic) !== -1); }));
+
+    var range = tlRange(drawn.length ? drawn : withPlanning);
+    var width = (range.end - range.start) * PX_PER_DAY;
+    function x(iso) { return (toDay(iso) - range.start) * PX_PER_DAY; }
+
+    // Month ticks
+    var months = [];
+    var d = new Date(range.start * 86400000);
+    while (Math.round(d.getTime() / 86400000) < range.end) {
+      var iso = d.toISOString().slice(0, 10);
+      months.push({ iso: iso, label: MONTHS[d.getUTCMonth()] + (d.getUTCMonth() === 0 ? " " + d.getUTCFullYear() : "") });
+      d = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
+    }
+    var gridLines = months.map(function (m) { return '<div class="tl-grid-line" style="left:' + x(m.iso) + 'px"></div>'; }).join("");
+
+    var groups = {};
+    var order = [];
+    drawn.forEach(function (p) {
+      var g = ui.tlGroup ? (p.planning.quarter || "No quarter") : "All projects";
+      if (!groups[g]) { groups[g] = []; order.push(g); }
+      groups[g].push(p);
+    });
+    if (ui.tlGroup) order.sort(quarterSort);
+
+    var rows = [];
+    rows.push('<div class="tl-axis"><div class="corner">Project</div><div class="months" style="width:' + width + 'px">' +
+      months.map(function (m) { return '<div class="month" style="left:' + x(m.iso) + 'px">' + esc(m.label) + "</div>"; }).join("") +
+      "</div></div>");
+
+    order.forEach(function (g) {
+      rows.push('<div class="tl-group"><span class="stick">' + esc(g) + "</span></div>");
+      groups[g].sort(function (a, b) { return firstDay(a.planning) - firstDay(b.planning); }).forEach(function (p) {
+        var pl = p.planning;
+        var segs = segments(pl);
+        var bars = segs.map(function (s) {
+          var left = x(s.from.date), w = Math.max(6, x(s.to.date) - left);
+          var cls = "seg-bar " + s.cls + (s.from.approx ? " approx-start" : "") + (s.to.approx && s.cls !== "live" ? " approx-end" : "");
+          var tip = s.label + ": " + (s.from.raw || fmt(s.from.date, true)) + (s.cls === "live" ? "" : " to " + (s.to.raw || fmt(s.to.date, true)));
+          return '<div class="' + cls + '" style="left:' + left + "px;width:" + w + 'px" title="' + esc(tip) + '">' + (w > 60 ? esc(s.label) : "") + "</div>";
+        }).join("");
+        var endX = segs.length ? x(segs[segs.length - 1].cls === "live" ? segs[segs.length - 1].from.date : segs[segs.length - 1].to.date) : 0;
+        var tags = "";
+        var tagX = endX + (segs.length && segs[segs.length - 1].cls === "live" ? 150 : 8);
+        if (pl.pilot === "yes") { tags += '<span class="tl-tag pilot" style="left:' + tagX + 'px">Pilot</span>'; tagX += 52; }
+        var checks = checkDate(pl);
+        if (checks.length) { tags += '<span class="tl-tag check" style="left:' + tagX + 'px" title="' + esc(checks.join(". ")) + '">Check date</span>'; tagX += 90; }
+        unparsed(pl).forEach(function (u) { tags += '<span class="tl-tag text" style="left:' + tagX + 'px">' + esc(u) + "</span>"; tagX += 140; });
+
+        rows.push('<div class="tl-name"><div class="name">' + esc(p.name) + '</div><div class="meta">' + esc(picNames(p)) +
+          (checks.length ? ' <span class="tbc" title="' + esc(checks.join(". ")) + '">Check date</span>' : "") + "</div></div>");
+        rows.push('<div class="tl-track" style="width:' + width + 'px">' + gridLines + bars + tags + "</div>");
+      });
+    });
+
+    var todayLine = '<div class="today" style="left:' + (250 + x(S.meta.today)) + 'px"><span>Today ' + esc(fmt(S.meta.today)) + "</span></div>";
+
+    var picOpts = '<option value="">All PICs</option>' + people()
+      .map(function (u) { return '<option value="' + esc(u.id) + '"' + (ui.tlPic === u.id ? " selected" : "") + ">" + esc(u.name) + "</option>"; }).join("");
+
+    $("#screen").innerHTML =
+      '<div class="toolbar"><h1>Timeline</h1>' +
+      '<label><input type="checkbox" id="tl-group"' + (ui.tlGroup ? " checked" : "") + "> Group by quarter</label>" +
+      '<label>PIC <select id="tl-pic">' + picOpts + "</select></label>" +
+      '<div class="legend"><span><i class="l-dev"></i>Development</span><span><i class="l-uat"></i>UAT</span>' +
+      '<span><i class="l-live"></i>Live</span><span><i class="l-approx"></i>Rough date, like “mid Jan”</span></div>' +
+      "</div>" +
+      '<p class="toolbar note" style="padding-top:0;margin:0">From the Planning tab, ' + esc(S.meta.planningRead || "") +
+      ". Pilot has no dates in the Planning tab, so it shows as a label.</p>" +
+      '<div class="tl-wrap"><div class="tl" style="width:' + (250 + width) + 'px">' + rows.join("") + todayLine + "</div></div>" +
+      '<section class="nodates"><h2>No dates to draw (' + noDates.length + ")</h2><ul>" +
+      noDates.map(function (p) {
+        var why = p.planning ? unparsed(p.planning).join(", ") : "Not in Planning";
+        return "<li>" + esc(p.name) + (why ? ' <span class="hint">' + esc(why) + "</span>" : "") + "</li>";
+      }).join("") + "</ul></section>";
+
+    $("#tl-group").addEventListener("change", function (e) { ui.tlGroup = e.target.checked; render(); });
+    $("#tl-pic").addEventListener("change", function (e) { ui.tlPic = e.target.value; render(); });
+
+    // Start the view near today
+    var wrap = $(".tl-wrap");
+    wrap.scrollLeft = Math.max(0, x(S.meta.today) - 200);
+  }
+
+  function firstDay(pl) {
+    var ds = ["handshake", "uat", "goLive"].map(function (k) { return pl[k] && pl[k].date ? toDay(pl[k].date) : Infinity; });
+    return Math.min.apply(null, ds);
+  }
+  function quarterSort(a, b) {
+    function key(q) {
+      var m = /Q(\d)\D*(\d{2,4})/i.exec(q);
+      if (!m) return 99999;
+      var y = +m[2]; if (y < 100) y += 2000;
+      return y * 10 + +m[1];
+    }
+    return key(a) - key(b);
+  }
+
+  // ---------- Shell ----------
+
+  function render() {
+    $all(".nav [data-screen]").forEach(function (b) {
+      if (b.dataset.screen === ui.screen) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
+    if (ui.screen === "board") renderBoard();
+    else renderTimeline();
+  }
+
+  function init() {
+    reset();
+    $("#mock-note").textContent = S.meta.note;
+    var sel = $("#viewer");
+    sel.innerHTML = S.users.map(function (u) {
+      return '<option value="' + esc(u.id) + '">' + esc(u.name) + (u.role === "lead" ? " (Lead)" : "") + "</option>";
+    }).join("");
+    sel.value = ui.viewer;
+    sel.addEventListener("change", function () { ui.viewer = sel.value; closeDrawer(); render(); });
+    $all(".nav [data-screen]").forEach(function (b) {
+      b.addEventListener("click", function () { ui.screen = b.dataset.screen; closeDrawer(); render(); });
+    });
+    $("#reset").addEventListener("click", function () {
+      reset(); closeDrawer(); render(); toast("Back to the starting data.");
+    });
+    render();
+  }
+
+  init();
+})();

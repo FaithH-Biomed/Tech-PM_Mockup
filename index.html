@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tech-PM mockup</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="mock-strip" role="note">
+    <div class="tape" aria-hidden="true"><span>Mockup</span></div>
+    <p id="mock-note">Mockup for review. Sample data. Nothing is saved.</p>
+    <button type="button" id="reset">Reset the mockup</button>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">Tech-PM</div>
+    <nav class="nav" aria-label="Screens">
+      <button type="button" data-screen="board" aria-current="page">Team board</button>
+      <button type="button" data-screen="timeline">Timeline</button>
+      <button type="button" disabled title="Mocked for the 17 Dec retro">My work<small>17 Dec</small></button>
+      <button type="button" disabled title="Mocked for the 17 Dec retro">Standup view<small>17 Dec</small></button>
+      <button type="button" disabled title="Mocked for the 17 Dec retro">Tickets queue<small>17 Dec</small></button>
+      <button type="button" disabled title="Mocked for the 17 Dec retro">Project page<small>17 Dec</small></button>
+      <button type="button" disabled title="Mocked for the 17 Dec retro">Reports<small>17 Dec</small></button>
+    </nav>
+    <label class="viewer">Viewing as
+      <select id="viewer"></select>
+    </label>
+  </header>
+
+  <main id="screen"></main>
+
+  <div id="drawer-root"></div>
+  <dialog id="dialog"></dialog>
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

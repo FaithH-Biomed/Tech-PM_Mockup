@@ -1,0 +1,8 @@
+---
+description: Tech-PM mockup rules for every chat
+alwaysApply: true
+---
+
+Read and follow `docs/project-rules.md` before planning or changing anything. It is this project's single source of truth for rules.
+
+@docs/project-rules.md

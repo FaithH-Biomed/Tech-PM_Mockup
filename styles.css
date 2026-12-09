@@ -349,7 +349,20 @@ button, select, input, textarea { font: inherit; color: inherit; }
   margin-right: 5px;
   vertical-align: 0;
 }
-.card .key { font-size: 12px; color: var(--ticket); text-decoration: underline; }
+.card .key {
+  font-size: 12px;
+  color: var(--ticket);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.card .key:hover { color: var(--ink); }
+.drawer .key {
+  font-size: 12px;
+  color: var(--ticket);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.drawer .key:hover { color: var(--ink); }
 .who {
   display: inline-flex;
   gap: 3px;
@@ -451,6 +464,16 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .drawer fieldset.opts label { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .check { display: flex; align-items: center; gap: 8px; }
 .links { margin: 0; padding-left: 18px; }
+.links a { color: var(--ticket); }
+.links li { margin: 4px 0; }
+.btn.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-soft);
+  font-size: 13px;
+  padding: 4px 8px;
+}
+.btn.btn-ghost:hover { color: var(--ink); background: var(--wash); }
 .activity { margin: 0; padding: 0; list-style: none; font-size: 13px; border-left: 2px solid var(--grid); }
 .activity li { padding: 2px 0 6px 10px; }
 .activity time { color: var(--ink-soft); font-variant-numeric: tabular-nums; margin-right: 6px; }

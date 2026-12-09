@@ -11,6 +11,7 @@
   var PENDING = ["Pending Review", "Pending Testing", "Pending Deploy"];
   var COUNTED_FOR_STUCK = ["Working on", "Pending Review", "Pending Testing", "Pending Deploy"];
   var BUILD_STAGES = ["Development", "Pilot", "UAT", "Live"];
+  var DATE_TYPES = ["Due", "Go-live", "Target"];
   var WAIT_CATS = ["Owner or stakeholder", "QA", "Users", "Client", "Management"];
 
   // Stage meanings, from Requirements > Task stages
@@ -79,6 +80,11 @@
   function system(id) { return (S.systems || []).find(function (s) { return s.id === id; }); }
   function card(id) { return S.cards.find(function (c) { return c.id === id; }); }
 
+  // F01/F02: Completed projects leave the board; don't offer them in project pickers.
+  function pickerProject(p) {
+    return !!p.area && p.stage !== "Completed";
+  }
+
   function picNames(p) {
     return (p.pics || []).map(userName).join(", ") || "No PIC";
   }
@@ -129,6 +135,85 @@
     c.activity.unshift({ when: S.meta.today, who: ui.viewer, text: text });
   }
 
+  // Card date (F09): optional type + YYYY-MM-DD.
+  function datePairValid(form) {
+    var t = form.dateType ? form.dateType.value : "";
+    var v = form.dateValue ? form.dateValue.value : "";
+    if (!t && !v) return true;
+    return !!(t && v);
+  }
+
+  function readOptionalDate(form) {
+    if (!form.dateType || !form.dateValue || !form.dateValue.value) return null;
+    if (!form.dateType.value) return null;
+    return { type: form.dateType.value, value: form.dateValue.value };
+  }
+
+  function collectDialogLinks(form) {
+    return $all('input[name="cardLink"]', form).map(function (inp) { return inp.value; });
+  }
+
+  function safeHttpUrl(text) {
+    var s = String(text || "").trim();
+    if (!/^https?:\/\//i.test(s)) return null;
+    return s;
+  }
+
+  function linkDisplayHtml(text) {
+    var url = safeHttpUrl(text);
+    if (url) {
+      return '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(text) + "</a>";
+    }
+    return esc(text);
+  }
+
+  // Span, not a button: the card face is already a <button> (F09 ticket key).
+  function jiraKeyControl(key) {
+    return '<span class="key" data-jira-key="' + esc(key) + '" title="Open in Jira">' + esc(key) + "</span>";
+  }
+
+  function addCardDateLinksFields() {
+    var typeOpts = '<option value="">No date</option>' + DATE_TYPES.map(function (t) {
+      return '<option value="' + esc(t) + '">' + esc(t) + "</option>";
+    }).join("");
+    return '<fieldset class="field"><legend>Date (optional)</legend>' +
+      '<label class="field"><span>Type</span><select name="dateType">' + typeOpts + "</select></label>" +
+      '<label class="field"><span>Date</span><input type="date" name="dateValue"></label></fieldset>' +
+      '<fieldset class="field"><legend>Links (optional)</legend>' +
+      '<ul id="add-links-list" class="links"></ul>' +
+      '<input type="text" name="newLink" placeholder="URL or label">' +
+      '<button type="button" class="btn btn-ghost" id="add-link-btn">Add link</button></fieldset>';
+  }
+
+  function wireAddCardLinks(form) {
+    var list = $("#add-links-list", form);
+    var addBtn = $("#add-link-btn", form);
+    if (!list || !addBtn) return;
+    addBtn.addEventListener("click", function () {
+      var v = form.newLink.value.trim();
+      if (!v) return;
+      var li = document.createElement("li");
+      li.appendChild(document.createTextNode(v + " "));
+      var rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "btn btn-ghost link-rm";
+      rm.textContent = "Remove";
+      var hidden = document.createElement("input");
+      hidden.type = "hidden";
+      hidden.name = "cardLink";
+      hidden.value = v;
+      li.appendChild(rm);
+      li.appendChild(hidden);
+      rm.addEventListener("click", function () {
+        li.remove();
+        form.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      list.appendChild(li);
+      form.newLink.value = "";
+      form.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
   function toast(msg, kind) {
     var t = document.createElement("div");
     t.className = "toast" + (kind ? " " + kind : "");
@@ -155,6 +240,7 @@
     function check() { if (spec.validate) okBtn.disabled = !spec.validate(form); }
     form.addEventListener("input", check);
     form.addEventListener("change", check);
+    if (spec.wireForm) spec.wireForm(form);
     check();
     dlg.onclose = function () {
       if (dlg.returnValue === "ok") spec.onOk && spec.onOk(form);
@@ -320,7 +406,9 @@
 
   // Project picker for an urgent task with no project (D26, D36)
   function pickProject(c, preselect, done) {
-    var opts = S.projects.filter(function (p) { return p.area === "build" || p.area === "maintenance"; })
+    var opts = S.projects.filter(function (p) {
+      return pickerProject(p) && (p.area === "build" || p.area === "maintenance");
+    })
       .map(function (p) {
         return '<option value="' + esc(p.id) + '"' + (p.id === preselect ? " selected" : "") + ">" + esc(p.name) + "</option>";
       }).join("");
@@ -352,7 +440,7 @@
       parts.push('<div class="proj">' + esc(where) + "</div>");
     }
     if (c.jiraKey) {
-      parts.push('<div class="row"><span></span><span class="key">' + esc(c.jiraKey) + "</span></div>");
+      parts.push('<div class="row"><span></span>' + jiraKeyControl(c.jiraKey) + "</div>");
     }
     if (c.date) {
       var d = toDay(c.date.value) - t;
@@ -456,7 +544,8 @@
     // Maintenance area
     html.push('<div class="area"><span class="stick">Maintenance <small>Live systems that still get regular updates.</small>' +
       '<span class="tbc" title="F03 open question">Whether Working on here counts toward the limit: to confirm</span></span></div>');
-    S.projects.filter(function (p) { return p.area === "maintenance"; }).forEach(function (p) {
+    S.projects.filter(function (p) { return p.area === "maintenance" && p.stage !== "Completed"; })
+      .forEach(function (p) {
       var key = "p:" + p.id;
       var mine = cards.filter(function (c) { return rowOf(c) === key; });
       if (ui.devFilter && !mine.length) return;
@@ -504,7 +593,10 @@
     $("#dev-filter").addEventListener("change", function (e) { ui.devFilter = e.target.value; render(); });
 
     $all(".card").forEach(function (el) {
-      el.addEventListener("click", function () { openCard(el.dataset.card); });
+      el.addEventListener("click", function (e) {
+        if (e.target.closest(".key[data-jira-key]")) return;
+        openCard(el.dataset.card);
+      });
       el.addEventListener("dragstart", function (e) {
         ui.dragId = el.dataset.card;
         el.classList.add("dragging");
@@ -572,7 +664,7 @@
         people().map(function (u) { return '<option value="' + esc(u.id) + '">' + esc(u.name) + "</option>"; }).join("") +
         "</select></label>" +
         '<label class="field"><span>Project (optional)</span><select name="proj"><option value="">No project</option>' +
-        S.projects.filter(function (x) { return x.area; }).map(function (x) {
+        S.projects.filter(pickerProject).map(function (x) {
           return '<option value="' + esc(x.id) + '">' + esc(x.name) + "</option>";
         }).join("") + "</select></label>";
     } else {
@@ -580,11 +672,15 @@
         (defOwner === ui.viewer ? " (you, as a PIC of " + esc(p.name) + ")" : " (first PIC of " + esc(p.name) + ")") +
         ". You can change it on the card.</p>";
     }
+    body += addCardDateLinksFields();
     openDialog({
       title: urgent ? "New urgent card" : "New card for " + p.name,
       body: body,
       ok: "Add card",
-      validate: function (f) { return f.title.value.trim() && (!urgent || f.owner.value); },
+      wireForm: wireAddCardLinks,
+      validate: function (f) {
+        return f.title.value.trim() && (!urgent || f.owner.value) && datePairValid(f);
+      },
       onOk: function (f) {
         var c = {
           id: "new-" + Date.now(),
@@ -595,13 +691,13 @@
           stage: "To do",
           owner: urgent ? f.owner.value : defOwner,
           helpers: [],
-          date: null,
+          date: readOptionalDate(f),
           waitingOn: null,
           enteredStage: S.meta.today,
           unplanned: urgent,
           order: 999,
           notes: "",
-          links: [],
+          links: collectDialogLinks(f),
           activity: []
         };
         log(c, userName(ui.viewer) + " added it");
@@ -624,7 +720,7 @@
       projField = '<div class="field"><span>System</span><div class="ro">' + esc(sys ? sys.name : "Unlinked") + "</div></div>";
     } else {
       var opts = (c.urgent ? '<option value="">No project</option>' : "") +
-        S.projects.filter(function (x) { return x.area; }).map(function (x) {
+        S.projects.filter(pickerProject).map(function (x) {
           return '<option value="' + esc(x.id) + '"' + (x.id === c.projectId ? " selected" : "") + ">" + esc(x.name) + "</option>";
         }).join("");
       projField = '<label class="field"><span>Project' + (p ? " (" + (p.area === "maintenance" ? "Maintenance" : "Build") + " area)" : "") +
@@ -658,18 +754,50 @@
     }
 
     var auto = c.kind === "ticket" || c.urgent;
+    var dateField;
+    if (c.kind === "ticket") {
+      dateField = c.date ? '<div class="field"><span>Date</span><div class="ro">' + esc(c.date.type) + " " +
+        esc(fmt(c.date.value, true)) + "</div></div>" : "";
+    } else {
+      var dateTypeOpts = '<option value="">No date</option>' + DATE_TYPES.map(function (t) {
+        return '<option value="' + esc(t) + '"' + (c.date && c.date.type === t ? " selected" : "") + ">" + esc(t) + "</option>";
+      }).join("");
+      var dateVal = c.date ? c.date.value : "";
+      dateField =
+        '<fieldset class="field"><legend>Date (optional)</legend>' +
+        '<label class="field"><span>Type</span><select id="f-date-type">' + dateTypeOpts + "</select></label>" +
+        '<label class="field"><span>Date</span><input type="date" id="f-date-value" value="' + esc(dateVal) + '"></label>' +
+        '<button type="button" class="btn btn-ghost" id="f-date-clear">Clear date</button></fieldset>';
+    }
+
+    var linksField;
+    if (c.kind === "ticket") {
+      linksField = (c.links || []).length ? '<div class="field"><span>Links</span><ul class="links">' +
+        c.links.map(function (l) { return "<li>" + linkDisplayHtml(l) + "</li>"; }).join("") + "</ul></div>" : "";
+    } else {
+      var linkLis = (c.links || []).map(function (l, i) {
+        return '<li><span class="link-text">' + linkDisplayHtml(l) + '</span> ' +
+          '<button type="button" class="btn btn-ghost link-rm" data-link-idx="' + i + '">Remove</button></li>';
+      }).join("");
+      linksField =
+        '<fieldset class="field"><legend>Links</legend>' +
+        '<ul class="links" id="f-links-list">' + linkLis + "</ul>" +
+        '<input type="text" id="f-card-link" placeholder="URL or label">' +
+        '<button type="button" class="btn btn-ghost" id="f-link-add">Add link</button></fieldset>';
+    }
+
     var html =
       '<div class="scrim" id="scrim"></div>' +
       '<aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="d-title">' +
       '<header><button type="button" class="close" id="d-close">Close</button>' +
       '<h2 id="d-title">' + esc(c.title) + "</h2>" +
-      '<div class="hint">' + (c.jiraKey ? '<span class="key">' + esc(c.jiraKey) + "</span> " : "") +
+      '<div class="hint">' + (c.jiraKey ? jiraKeyControl(c.jiraKey) + " " : "") +
       esc(c.kind === "ticket" ? "Ticket" : "Task") + "</div></header>" +
       '<div class="body">' +
       projField +
       '<label class="field"><span>Stage</span><select id="f-stage">' + stageOpts + "</select></label>" +
       ownerHelpersField +
-      (c.date ? '<div class="field"><span>Date</span><div class="ro">' + esc(c.date.type) + " " + esc(fmt(c.date.value, true)) + "</div></div>" : "") +
+      dateField +
       (c.waitingOn && isPending(c.stage) ? '<div class="field"><span>Waiting on</span><div class="ro">' + esc(c.waitingOn.cat) +
         (c.waitingOn.name ? " (" + esc(c.waitingOn.name) + ")" : "") + "</div></div>" : "") +
       '<label class="check"><input type="checkbox" id="f-urgent"' + (c.urgent ? " checked" : "") + "> Urgent" +
@@ -677,9 +805,7 @@
       '<label class="check"><input type="checkbox" id="f-unplanned"' + (auto || c.unplanned ? " checked" : "") + (auto ? " disabled" : "") + "> Unplanned" +
       (auto ? ' <span class="hint">(automatic for tickets and urgent cards)</span>' : "") + "</label>" +
       '<label class="field"><span>Notes</span><textarea id="f-notes">' + esc(c.notes || "") + "</textarea></label>" +
-      ((c.links || []).length ? '<div class="field"><span>Links</span><ul class="links">' + c.links.map(function (l) {
-        return "<li>" + esc(l) + "</li>";
-      }).join("") + "</ul></div>" : "") +
+      linksField +
       (c.kind === "ticket" && c.jira ? '<div class="field"><span>From Jira</span><div class="ro">' + esc(c.jira.description || "") +
         (c.jira.comments || []).map(function (m) { return '<p class="hint">' + esc(m) + "</p>"; }).join("") + "</div></div>" : "") +
       '<div class="field"><span>Activity</span><ul class="activity">' + (c.activity || []).map(function (a) {
@@ -693,6 +819,65 @@
     $("#scrim").addEventListener("click", closeDrawer);
     $("#f-notes").addEventListener("change", function (e) { c.notes = e.target.value; });
     $("#f-unplanned").addEventListener("change", function (e) { c.unplanned = e.target.checked; });
+
+    function applyDrawerDate() {
+      var typeEl = $("#f-date-type");
+      var valEl = $("#f-date-value");
+      if (!typeEl || !valEl) return;
+      var t = typeEl.value;
+      var v = valEl.value;
+      if (!t && !v) {
+        if (!c.date) return;
+        c.date = null;
+        log(c, userName(ui.viewer) + " cleared the date");
+        render();
+        openCard(c.id);
+        return;
+      }
+      if (!t || !v) return;
+      if (c.date && c.date.type === t && c.date.value === v) return;
+      c.date = { type: t, value: v };
+      log(c, userName(ui.viewer) + " set the date to " + t + " " + fmt(v, true));
+      render();
+      openCard(c.id);
+    }
+
+    var fdt = $("#f-date-type");
+    if (fdt) fdt.addEventListener("change", applyDrawerDate);
+    var fdv = $("#f-date-value");
+    if (fdv) fdv.addEventListener("change", applyDrawerDate);
+    var fdc = $("#f-date-clear");
+    if (fdc) fdc.addEventListener("click", function () {
+      c.date = null;
+      log(c, userName(ui.viewer) + " cleared the date");
+      render();
+      openCard(c.id);
+    });
+
+    var fla = $("#f-link-add");
+    if (fla) fla.addEventListener("click", function () {
+      var inp = $("#f-card-link");
+      var v = inp && inp.value.trim();
+      if (!v) return;
+      c.links = c.links || [];
+      c.links.push(v);
+      log(c, userName(ui.viewer) + " added link " + v);
+      render();
+      openCard(c.id);
+    });
+
+    var fll = $("#f-links-list");
+    if (fll) fll.addEventListener("click", function (e) {
+      var btn = e.target.closest(".link-rm");
+      if (!btn) return;
+      var i = +btn.dataset.linkIdx;
+      if (!(c.links || [])[i]) return;
+      var removed = c.links[i];
+      c.links.splice(i, 1);
+      log(c, userName(ui.viewer) + " removed link " + removed);
+      render();
+      openCard(c.id);
+    });
 
     $("#f-stage").addEventListener("change", function (e) {
       var target = e.target.value;
@@ -966,6 +1151,14 @@
     });
     $("#reset").addEventListener("click", function () {
       reset(); closeDrawer(); render(); toast("Back to the starting data.");
+    });
+    document.addEventListener("click", function (e) {
+      var keyEl = e.target.closest(".key[data-jira-key]");
+      if (!keyEl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var key = keyEl.getAttribute("data-jira-key");
+      toast(key + ": open this ticket in Jira yourself. Write-back isn't connected in the mockup.");
     });
     render();
   }

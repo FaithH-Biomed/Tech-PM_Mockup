@@ -9,20 +9,20 @@ A clickable mockup of Tech-PM, the Biomed Global dev team's project management t
 It is for review, not production: the team clicks through screens as they're ready, at any standup from Thu 10 Dec 2026. The Thu 17 Dec 2026 retro decides the defaults still marked "to confirm".
 The real app is built separately on FrameIO; nothing here is reused as app code.
 
-- Screens: a screen goes into the top bar as soon as it has something to show, even if thin; it doesn't wait for the retro. Built: Team board (F01), Timeline (F14), My work (F15), Tickets queue (F05, thin) and Standup view (F11, thin: Project changes only). Reports (F20) stay disabled until built. The Project page (F16) opens from project names on the board, the Timeline and system names in the Tickets queue—not from the top bar.
+- Screens: a screen goes into the top bar as soon as it has something to show, even if thin; it doesn't wait for the retro. Built: Team board (F01), Timeline (F14), My work (F15), Tickets queue (F05, thin) and Standup view (F11; present mode not yet). Reports (F20) stay disabled until built. The Project page (F16) opens from project names on the board, the Timeline and system names in the Tickets queue—not from the top bar.
 - Feature notes (F01 to F21) and decisions (Dnn) are the spec: [features.md](features.md). Read it before planning any change, and say which feature, decision or bug the change serves.
   It summarises the Tech-PM_Documentation vault, which wins if the two disagree. If something you need isn't in it, ask rather than infer it from the code.
 - Sync, login, Jira and server behaviour are not mocked. They are explained out loud, so don't build them as real features. A button that simulates one (e.g. "Simulate Jira sync") is fine.
 
 ## Stack
 
-- Plain HTML, CSS and JavaScript. No build step, no framework, no npm packages, no CDN scripts (D42). Open `index.html` in a browser to run it. Check tools are fine in the git-ignored `doc-temp/` (Playwright is installed there for browser checks), as long as the mockup never loads them.
+- Plain HTML, CSS and JavaScript. No build step, no framework, no npm packages, no CDN scripts (D42). Open `index.html` in a browser to run it. Node-only checks may live in the git-ignored `doc-temp/`; the mockup must never load them. Do not install, run or add Playwright or Chromium (or any browser automation) for this repo — browser verification is by hand only.
 - `index.html`: the shell. `styles.css`: all styling. `app.js`: all behaviour, one IIFE in strict mode, grouped into `// ---------- Section ----------` blocks (Constants, State, Helpers, Projects, Dialog helper, Moves, Board, Back of the card, Timeline, Jira sync, Tickets queue, Project page, My work, Standup view, Shell). `data.js`: the mock data, as `window.MOCK`, filled from the Technical Update sheet.
 - All data comes from `data.js`. `app.js` never hard-codes people, projects or cards. "Today" is `MOCK.meta.today`, never the real clock, so the mockup looks the same on any day.
 - Nothing is saved: state lives in memory, and "Reset the mockup" goes back to `data.js`. Don't add localStorage, cookies or network calls.
 - Escape anything from data before putting it into HTML (use `esc()`).
 - Check (syntax): `node --check app.js && node --check data.js`. Node.js is installed; use it only for checks, never as a runtime dependency.
-- Full gate: the syntax check above and `node doc-temp/check-data.js`, then open `index.html` in a browser (by hand, or with Playwright from `doc-temp/`, where `index.html?verify=1` collects uncaught errors), check the console has no errors, and walk the scenarios ticked in `doc-temp/tasks.md` (or the ones the change touches). Say which were walked by hand and which weren't.
+- Full gate: the syntax check above and `node doc-temp/check-data.js`, then open `index.html` in a browser by hand (`index.html?verify=1` collects uncaught errors), check the console has no errors, and walk the scenarios ticked in `doc-temp/tasks.md` (or the ones the change touches). Say which were walked by hand and which weren't.
 - Checks that "fail before the change": prefer a small Node script in `doc-temp/` that loads `data.js` (and, where possible, the helper being tested) and exits non-zero on failure. When only the browser can show it, write the exact click steps and the expected result instead, and label it a manual check.
 
 ## Local machine

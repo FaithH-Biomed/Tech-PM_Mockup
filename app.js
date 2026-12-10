@@ -1,4 +1,4 @@
-/* Tech-PM mockup: Team board (F01), My work (F15), Standup view (F11, partial), Timeline (F14), Tickets queue (F05),
+/* Tech-PM mockup: Team board (F01), My work (F15), Standup view (F11), Timeline (F14), Tickets queue (F05),
    Project page (F16, partial) and project controls (F02, F07; D45, D46).
    Plain JavaScript, no build step (D42). All data comes from data.js.
    Nothing is saved: "Reset the mockup" goes back to data.js. */
@@ -61,6 +61,7 @@
     jiraSyncStep: 0,
     drawerCardId: "",
     myWorkDev: "",
+    standupDevFilter: "",
     buildRowSort: "default",
     attentionExpanded: false,
     attentionCollapsed: false,
@@ -281,6 +282,15 @@
     return fromDay(d - 7);
   }
 
+  // Default since-day for standup deltas and project history (D03, F11).
+  function standupSinceIso() {
+    return previousStandupDate(S.meta.today);
+  }
+
+  function standupSinceDay() {
+    return toDay(standupSinceIso());
+  }
+
   function openWorkForProject(projectId) {
     var tasks = S.cards.filter(function (c) {
       return c.kind === "task" && c.projectId === projectId && c.stage !== "Live";
@@ -417,8 +427,8 @@
   }
 
   function projectChangesSinceStandup() {
-    var since = previousStandupDate(S.meta.today);
-    var sinceDay = toDay(since);
+    var since = standupSinceIso();
+    var sinceDay = standupSinceDay();
     var rows = [];
     S.projects.forEach(function (p) {
       (p.changeLog || []).forEach(function (e) {
@@ -2515,24 +2525,316 @@
     });
   }
 
-  // ---------- Standup view (F11, partial) ----------
+  // ---------- Standup view (F11) ----------
+
+  // Tasks and picked-up tickets follow task rules; unpicked tickets only if urgent (D27, F11).
+  function standupTaskLike(c) {
+    if (c.kind === "task") return true;
+    return c.kind === "ticket" && !!c.pickedUp;
+  }
+
+  function standupUrgentRow(c) {
+    if (!c.urgent) return false;
+    if (c.kind === "ticket") return ticketOpen(c);
+    return true;
+  }
+
+  function standupOwnerMatchesFilter(c) {
+    if (!ui.standupDevFilter) return true;
+    return c.owner === ui.standupDevFilter;
+  }
+
+  function standupSnapshotCards() {
+    return S.cards.filter(function (c) {
+      if (!standupTaskLike(c)) return false;
+      return standupOwnerMatchesFilter(c);
+    });
+  }
+
+  function standupCardPlace(c) {
+    var p = project(c.projectId);
+    var sys = system(c.systemId);
+    return p ? p.name : sys ? sys.name : c.kind === "ticket" ? "No system yet" : "No project";
+  }
+
+  function standupCardInitials(c) {
+    if (c.owner && user(c.owner)) return user(c.owner).initials;
+    return "?";
+  }
+
+  function standupStripRow(opts) {
+    var sevCls = opts.sevCls || "sev-amber";
+    var proj = opts.projectName
+      ? '<div class="strip-project">' + esc(opts.projectName) + "</div>" : "";
+    var ctx = opts.context ? '<span class="strip-context">' + esc(opts.context) + "</span>" : "";
+    var badge = opts.badge ? " " + opts.badge : "";
+    var attrs = ' data-attention-action="card" data-card-id="' + esc(opts.cardId) + '"';
+    return '<li class="strip-row">' +
+      '<span class="strip-initials" title="Owner">' + esc(opts.initials) + "</span>" +
+      '<div class="strip-body">' +
+      '<div class="strip-title">' + esc(opts.title) + badge + "</div>" + proj +
+      '<div class="strip-detail"><span class="strip-problem ' + sevCls + '">' + esc(opts.problem) + "</span> " +
+      ctx + "</div></div>" +
+      '<button type="button" class="strip-action ' + sevCls + '"' + attrs + ">Open card</button></li>";
+  }
+
+  function urgentFlagInfo(c) {
+    var acts = c.activity || [];
+    var i;
+    for (i = 0; i < acts.length; i++) {
+      if (/ticked Urgent/i.test(acts[i].text)) return acts[i];
+    }
+    return null;
+  }
+
+  function standupCardBadgeHTML(c) {
+    if (c.urgent) return '<span class="badge urgent">Urgent</span>';
+    if (c.kind === "ticket") return '<span class="badge ticket">Ticket</span>';
+    return "";
+  }
+
+  function standupActivitySince(c, sinceDay) {
+    return (c.activity || []).filter(function (e) {
+      return toDay(e.when) >= sinceDay;
+    });
+  }
+
+  var MOVE_RE = /moved it from (.+) to (.+)/;
+
+  function standupByDevDigest() {
+    var sinceDay = standupSinceDay();
+    var byDev = {};
+    function ensure(uid) {
+      if (!byDev[uid]) byDev[uid] = { moves: [], newCards: [], wentLive: [] };
+    }
+    S.cards.forEach(function (c) {
+      if (!standupTaskLike(c) || !c.owner) return;
+      if (ui.standupDevFilter && c.owner !== ui.standupDevFilter) return;
+      ensure(c.owner);
+      standupActivitySince(c, sinceDay).forEach(function (e) {
+        var move = MOVE_RE.exec(e.text);
+        if (move) {
+          var row = {
+            card: c,
+            when: e.when,
+            who: userName(e.who),
+            from: move[1],
+            to: move[2]
+          };
+          byDev[c.owner].moves.push(row);
+          if (move[2] === "Live") byDev[c.owner].wentLive.push(row);
+        } else if (/added it/.test(e.text)) {
+          byDev[c.owner].newCards.push({
+            card: c,
+            when: e.when,
+            who: userName(e.who)
+          });
+        }
+      });
+    });
+    return byDev;
+  }
+
+  function standupUrgentSectionHTML() {
+    var cards = S.cards.filter(function (c) {
+      return standupUrgentRow(c) && standupOwnerMatchesFilter(c);
+    });
+    if (!cards.length) {
+      return '<p class="hint">No urgent cards in the Urgent row.</p>';
+    }
+    var rows = cards.map(function (c) {
+      var flag = urgentFlagInfo(c);
+      var flagLine = flag
+        ? "Flagged by " + userName(flag.who) + " on " + fmt(flag.when, true)
+        : "Urgent (no flag entry in activity)";
+      return standupStripRow({
+        cardId: c.id,
+        initials: standupCardInitials(c),
+        title: c.title,
+        projectName: standupCardPlace(c) + " · " + userName(c.owner),
+        problem: flagLine,
+        context: c.stage,
+        sevCls: "sev-overdue",
+        badge: ""
+      });
+    }).join("");
+    return '<ul class="strip-list standup-strip">' + rows + "</ul>";
+  }
+
+  function standupOverLimitSectionHTML() {
+    var lim = S.settings.wipLimit;
+    var devs = people().filter(function (u) {
+      if (ui.standupDevFilter && u.id !== ui.standupDevFilter) return false;
+      return wipCount(u.id) > lim;
+    });
+    if (!devs.length) {
+      return '<p class="hint">No devs over the soft limit (' + lim + ") in Working on.</p>";
+    }
+    var rows = devs.map(function (u) {
+      var n = wipCount(u.id);
+      return "<li><strong>" + esc(userName(u.id)) + '</strong> <span class="counter ' +
+        counterClass(n) + '">' + n + "/" + lim + "</span> in Working on</li>";
+    }).join("");
+    return "<ul>" + rows + "</ul>";
+  }
+
+  function standupStuckSectionHTML() {
+    var cards = standupSnapshotCards().filter(isStuck);
+    if (!cards.length) {
+      return '<p class="hint">No stuck cards.</p>';
+    }
+    cards.sort(function (a, b) { return ageDays(b) - ageDays(a); });
+    var rows = cards.map(function (c) {
+      return standupStripRow({
+        cardId: c.id,
+        initials: standupCardInitials(c),
+        title: c.title,
+        projectName: standupCardPlace(c),
+        problem: stuckDetailPhrase(c),
+        context: c.stage,
+        badge: standupCardBadgeHTML(c)
+      });
+    }).join("");
+    return '<ul class="strip-list standup-strip">' + rows + "</ul>";
+  }
+
+  function standupWaitingSectionHTML() {
+    var cards = standupSnapshotCards().filter(function (c) {
+      return isPending(c.stage) && c.waitingOn;
+    });
+    if (!cards.length) {
+      return '<p class="hint">No cards waiting on someone.</p>';
+    }
+    var html = "";
+    WAIT_CATS.forEach(function (cat) {
+      var group = cards.filter(function (c) { return c.waitingOn.cat === cat; });
+      if (!group.length) return;
+      html += "<h3>" + esc(cat) + "</h3>";
+      html += '<ul class="strip-list standup-strip">' + group.map(function (c) {
+        var wait = c.waitingOn.name ? " (" + c.waitingOn.name + ")" : "";
+        return standupStripRow({
+          cardId: c.id,
+          initials: standupCardInitials(c),
+          title: c.title,
+          projectName: standupCardPlace(c),
+          problem: "Waiting on " + c.waitingOn.cat + wait,
+          context: c.stage,
+          badge: standupCardBadgeHTML(c)
+        });
+      }).join("") + "</ul>";
+    });
+    return html;
+  }
+
+  function standupByDevSectionHTML() {
+    var digest = standupByDevDigest();
+    var devs = people().slice().sort(function (a, b) {
+      return userName(a.id).localeCompare(userName(b.id));
+    });
+    if (ui.standupDevFilter) {
+      devs = devs.filter(function (u) { return u.id === ui.standupDevFilter; });
+    }
+    var any = false;
+    var html = "";
+    devs.forEach(function (u) {
+      var block = digest[u.id] || { moves: [], newCards: [], wentLive: [] };
+      var has = block.moves.length || block.newCards.length || block.wentLive.length;
+      if (!has && ui.standupDevFilter) {
+        html += "<h3>" + esc(userName(u.id)) + '</h3><p class="hint">No card moves since ' +
+          esc(fmt(standupSinceIso(), true)) + ".</p>";
+        return;
+      }
+      if (!has) return;
+      any = true;
+      var n = wipCount(u.id);
+      html += '<div class="standup-dev-block"><h3>' + esc(userName(u.id)) +
+        ' <span class="counter ' + counterClass(n) + '" title="Working on WIP">' + n + "/" +
+        S.settings.wipLimit + "</span></h3>";
+      if (block.moves.length) {
+        html += "<h4>Moved</h4><ul>";
+        block.moves.forEach(function (m) {
+          html += "<li><strong>" + esc(m.card.title) + "</strong> — " + esc(m.from) + " → " +
+            esc(m.to) + " <small>(" + esc(m.who) + ", " + esc(fmt(m.when, true)) + ")</small></li>";
+        });
+        html += "</ul>";
+      }
+      if (block.newCards.length) {
+        html += "<h4>New cards</h4><ul>";
+        block.newCards.forEach(function (m) {
+          html += "<li><strong>" + esc(m.card.title) + "</strong> <small>(" +
+            esc(m.who) + ", " + esc(fmt(m.when, true)) + ")</small></li>";
+        });
+        html += "</ul>";
+      }
+      if (block.wentLive.length) {
+        html += "<h4>Went live</h4><ul>";
+        block.wentLive.forEach(function (m) {
+          html += "<li><strong>" + esc(m.card.title) + "</strong> <small>(" +
+            esc(m.who) + ", " + esc(fmt(m.when, true)) + ")</small></li>";
+        });
+        html += "</ul>";
+      }
+      html += "</div>";
+    });
+    if (!any && !ui.standupDevFilter) {
+      return '<p class="hint">No card moves since ' + esc(fmt(standupSinceIso(), true)) + ".</p>";
+    }
+    return '<div class="standup-by-dev">' + html + "</div>";
+  }
+
+  function standupProjectChangesHTML(digest) {
+    var rows = digest.rows;
+    if (ui.standupDevFilter) {
+      rows = rows.filter(function (row) { return row.entry.who === ui.standupDevFilter; });
+    }
+    if (!rows.length) {
+      return '<p class="hint">No project changes since ' + esc(fmt(digest.since, true)) + ".</p>";
+    }
+    return "<ul>" + rows.map(function (row) {
+      return "<li><strong>" + esc(row.project.name) + "</strong> — " + esc(row.entry.text) +
+        " <small>(" + esc(userName(row.entry.who)) + ", " + esc(fmt(row.entry.when, true)) + ")</small></li>";
+    }).join("") + "</ul>";
+  }
+
+  function wireStandup() {
+    var root = $("#screen");
+    var sel = $("#standup-dev-filter");
+    if (sel) {
+      sel.addEventListener("change", function (e) {
+        ui.standupDevFilter = e.target.value;
+        render();
+      });
+    }
+    $all(".standup-strip .strip-action[data-card-id]", root).forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        openCard(btn.getAttribute("data-card-id"));
+      });
+    });
+  }
 
   function renderStandup() {
+    var since = standupSinceIso();
     var digest = projectChangesSinceStandup();
-    var projHtml = digest.rows.length
-      ? "<ul>" + digest.rows.map(function (row) {
-        return "<li><strong>" + esc(row.project.name) + "</strong> — " + esc(row.entry.text) +
-          " <small>(" + esc(userName(row.entry.who)) + ", " + esc(fmt(row.entry.when, true)) + ")</small></li>";
-      }).join("") + "</ul>"
-      : '<p class="hint">No project changes since ' + esc(fmt(digest.since, true)) + ".</p>";
-  var stub = function (title) {
-      return '<section class="standup-stub"><h2>' + esc(title) + '</h2><p class="hint">Not built yet.</p></section>';
-    };
+    var devOpts = '<option value="">All devs</option>' + people().map(function (u) {
+      return '<option value="' + esc(u.id) + '"' + (ui.standupDevFilter === u.id ? " selected" : "") +
+        ">" + esc(u.name) + (u.role === "lead" ? " (Lead)" : "") + "</option>";
+    }).join("");
     $("#screen").innerHTML =
+      '<div class="standup">' +
       '<div class="toolbar"><h1>Standup view</h1>' +
-      '<p class="note">Since last standup (' + esc(fmt(digest.since, true)) + ").</p></div>" +
-      stub("Urgent") + stub("Over the limit") + stub("Stuck") + stub("Waiting on") + stub("By dev") +
-      '<section><h2>Project changes</h2>' + projHtml + "</section>";
+      '<p class="note">Since last standup (' + esc(fmt(since, true)) + ").</p>" +
+      '<label>Dev <select id="standup-dev-filter">' + devOpts + "</select></label></div>" +
+      '<section class="standup-section" data-standup="urgent"><h2>Urgent</h2>' + standupUrgentSectionHTML() + "</section>" +
+      '<section class="standup-section" data-standup="over-limit"><h2>Over the limit</h2>' +
+      standupOverLimitSectionHTML() + "</section>" +
+      '<section class="standup-section" data-standup="stuck"><h2>Stuck</h2>' + standupStuckSectionHTML() + "</section>" +
+      '<section class="standup-section" data-standup="waiting"><h2>Waiting on</h2>' +
+      standupWaitingSectionHTML() + "</section>" +
+      '<section class="standup-section" data-standup="by-dev"><h2>By dev</h2>' +
+      standupByDevSectionHTML() + "</section>" +
+      '<section class="standup-section" data-standup="project-changes"><h2>Project changes</h2>' +
+      standupProjectChangesHTML(digest) + "</section></div>";
+    wireStandup();
   }
 
   // ---------- Shell ----------

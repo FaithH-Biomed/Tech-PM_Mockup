@@ -53,8 +53,9 @@
     byPerson: false,
     devFilter: "",
     viewer: "",
-    tlGroup: true,
+    tlGroupBy: "quarter",
     tlPic: "",
+    collapsedTlGroups: {},
     dragId: null,
     projectId: "",
     projectReturn: "board",
@@ -1115,13 +1116,15 @@
     if (it.userId) attrs += ' data-user-id="' + esc(it.userId) + '"';
     if (it.projectId) attrs += ' data-project-id="' + esc(it.projectId) + '"';
     if (it.toastText) attrs += ' data-toast="' + esc(it.toastText) + '"';
-    var proj = it.projectName
-      ? '<div class="strip-project">' + esc(it.projectName) + "</div>" : "";
+    var titleLine = '<div class="strip-title-line"><span class="strip-title-inline">' + esc(it.title) + "</span>";
+    if (it.projectName) {
+      titleLine += '<span class="strip-project-inline"> · ' + esc(it.projectName) + "</span>";
+    }
+    titleLine += "</div>";
     var ctx = it.context ? '<span class="strip-context">' + esc(it.context) + "</span>" : "";
     return '<li class="strip-row">' +
       '<span class="strip-initials" title="Owner">' + esc(it.initials) + "</span>" +
-      '<div class="strip-body">' +
-      '<div class="strip-title">' + esc(it.title) + "</div>" + proj +
+      '<div class="strip-body">' + titleLine +
       '<div class="strip-detail"><span class="strip-icon ' + icon + '" aria-hidden="true"></span>' +
       '<span class="strip-problem ' + sevCls + '">' + esc(it.problem) + "</span> " + ctx + "</div></div>" +
       '<button type="button" class="strip-action ' + sevCls + '"' + attrs + ">" + esc(attentionActionLabel(it)) + "</button></li>";
@@ -1368,22 +1371,26 @@
     var html = "";
     coming.forEach(function (it) {
       if (shown >= limit) return;
-      if (it.day !== lastDay) {
-        var headCls = toDay(it.day) === today() ? "strip-dayhead strip-dayhead-today" : "strip-dayhead";
-        html += '<li class="' + headCls + '">' + esc(comingUpDayHeading(it.day)) + "</li>";
-        lastDay = it.day;
-      }
       shown++;
+      var dayCol = "";
+      if (it.day !== lastDay) {
+        var dayCls = "strip-day-col" + (toDay(it.day) === today() ? " strip-day-col-today" : "");
+        dayCol = '<span class="' + dayCls + '">' + esc(comingUpDayHeading(it.day)) + "</span>";
+        lastDay = it.day;
+      } else {
+        dayCol = '<span class="strip-day-col strip-day-col-empty" aria-hidden="true"></span>';
+      }
       var chipCls = "coming-kind-chip kind-" + it.kindKey.replace(/[^a-z0-9-]/gi, "");
-      var sub = it.sub ? '<div class="strip-project">' + esc(it.sub) + "</div>" : "";
+      var main = '<span class="strip-title-inline">' + esc(it.title) + "</span>";
+      if (it.sub) main += '<span class="strip-project-inline"> · ' + esc(it.sub) + "</span>";
       var attrs = ' data-coming-open="' + esc(it.open) + '"';
       if (it.projectId) attrs += ' data-project-id="' + esc(it.projectId) + '"';
       if (it.cardId) attrs += ' data-card-id="' + esc(it.cardId) + '"';
       html += '<li><button type="button" class="strip-row strip-row-btn coming-up-row"' + attrs + ">" +
+        dayCol +
         '<span class="strip-initials">' + esc(it.initials) + "</span>" +
-        '<div class="strip-body">' +
-        '<span class="' + chipCls + '">' + esc(it.kind) + "</span> " +
-        '<span class="strip-title-inline">' + esc(it.title) + "</span>" + sub + "</div>" +
+        '<div class="strip-body strip-body-oneline"><span class="' + chipCls + '">' + esc(it.kind) +
+        "</span> " + main + "</div>" +
         '<span class="coming-date-label">' + esc(it.dateLabel) + "</span></button></li>";
     });
     return html;
@@ -2115,6 +2122,165 @@
   // ---------- Timeline (F14) ----------
 
   var PX_PER_DAY = 3.2;
+  var TL_NAME_W = 260;
+  var TL_NO_PIC = "__none__";
+
+  function stageCountSummary(projects) {
+    var counts = {};
+    projects.forEach(function (p) {
+      var st = p.stage || "";
+      counts[st] = (counts[st] || 0) + 1;
+    });
+    var parts = [];
+    PROJECT_STAGES.forEach(function (st) {
+      if (counts[st]) parts.push(counts[st] + " " + st);
+    });
+    return parts.join(" · ");
+  }
+
+  // Group headers and row layout: quarter, PIC or none (F14, D63). Shared projects repeat under each PIC.
+  function timelineProjectsForRender(drawn) {
+    var mode = ui.tlGroupBy;
+    var out = [];
+    if (mode === "none") {
+      var flat = drawn.slice().sort(function (a, b) { return firstDay(a.planning) - firstDay(b.planning); });
+      out.push({ groupKey: "all", groupKind: "none", showHeader: false, projects: flat });
+      return out;
+    }
+    if (mode === "quarter") {
+      var groups = {};
+      var order = [];
+      drawn.forEach(function (p) {
+        var g = p.planning.quarter || "No quarter";
+        if (!groups[g]) { groups[g] = []; order.push(g); }
+        groups[g].push(p);
+      });
+      order.sort(quarterSort);
+      order.forEach(function (g) {
+        var list = groups[g].slice().sort(function (a, b) { return firstDay(a.planning) - firstDay(b.planning); });
+        out.push({
+          groupKey: "quarter:" + g,
+          groupKind: "quarter",
+          showHeader: true,
+          groupLabel: g,
+          projects: list,
+          summary: stageCountSummary(list)
+        });
+      });
+      return out;
+    }
+    var byPic = {};
+    drawn.forEach(function (p) {
+      var pics = (p.pics && p.pics.length) ? p.pics : [TL_NO_PIC];
+      pics.forEach(function (pid) {
+        if (!byPic[pid]) byPic[pid] = [];
+        if (byPic[pid].indexOf(p) === -1) byPic[pid].push(p);
+      });
+    });
+    var picIds = Object.keys(byPic).filter(function (id) { return id !== TL_NO_PIC; })
+      .sort(function (a, b) { return userName(a).localeCompare(userName(b)); });
+    if (byPic[TL_NO_PIC]) picIds.push(TL_NO_PIC);
+    picIds.forEach(function (pid) {
+      var list = byPic[pid].slice().sort(function (a, b) { return firstDay(a.planning) - firstDay(b.planning); });
+      out.push({
+        groupKey: "pic:" + pid,
+        groupKind: "pic",
+        showHeader: true,
+        picId: pid === TL_NO_PIC ? "" : pid,
+        groupLabel: pid === TL_NO_PIC ? "No PIC" : userName(pid),
+        projects: list,
+        summary: stageCountSummary(list)
+      });
+    });
+    return out;
+  }
+
+  function timelineRowPicHTML(p, contextPicId) {
+    var pics = p.pics || [];
+    var showId = contextPicId || pics[0];
+    var html = "";
+    if (showId && user(showId)) {
+      var u = user(showId);
+      html += '<span class="tl-pic-avatar" title="' + esc(u.name) + '">' + esc(u.initials) + "</span>";
+    }
+    var others = pics.filter(function (id) { return id !== showId; });
+    if (others.length) {
+      html += ' <span class="tl-shared">Shared with ' + esc(others.map(userName).join(", ")) + "</span>";
+    } else if (!pics.length) html += '<span class="tl-shared">No PIC</span>';
+    return html;
+  }
+
+  function timelineStageBadgeHTML(p) {
+    if (PROJECT_STAGES.indexOf(p.stage) === -1) return "";
+    return '<span class="tl-stage-badge">' + esc(p.stage) + "</span>";
+  }
+
+  function tlGroupHeaderHTML(grp) {
+    var collapsed = !!ui.collapsedTlGroups[grp.groupKey];
+    var chevron = collapsed ? "▸" : "▾";
+    if (grp.groupKind === "quarter") {
+      var n = grp.projects.length;
+      return '<div class="tl-group tl-group-header"><button type="button" class="tl-group-collapse" data-tl-group-collapse="' +
+        esc(grp.groupKey) + '" aria-expanded="' + !collapsed + '"><span aria-hidden="true">' + chevron +
+        "</span></button> <span class=\"tl-group-title\">" + esc(grp.groupLabel) + '</span> <span class="tl-group-meta">' +
+        n + (n === 1 ? " project" : " projects") + '</span> <span class="tl-group-summary">' + esc(grp.summary) + "</span></div>";
+    }
+    if (grp.groupKind === "pic") {
+      var picId = grp.picId;
+      var avatar = picId && user(picId)
+        ? '<span class="tl-pic-avatar tl-group-avatar" title="' + esc(userName(picId)) + '">' + esc(user(picId).initials) + "</span> "
+        : "";
+      var n2 = grp.projects.length;
+      var myWork = picId
+        ? ' <button type="button" class="btn btn-ghost btn-sm" data-tl-my-work="' + esc(picId) + '">Open My work</button>' : "";
+      return '<div class="tl-group tl-group-header"><button type="button" class="tl-group-collapse" data-tl-group-collapse="' +
+        esc(grp.groupKey) + '" aria-expanded="' + !collapsed + '"><span aria-hidden="true">' + chevron +
+        "</span></button> " + avatar + '<span class="tl-group-title">' + esc(grp.groupLabel) +
+        '</span> <span class="tl-group-meta">' + n2 + (n2 === 1 ? " project" : " projects") +
+        '</span> <span class="tl-group-summary">' + esc(grp.summary) + "</span>" + myWork + "</div>";
+    }
+    return "";
+  }
+
+  function timelineProjectRowsHTML(p, width, x, gridLines, contextPicId) {
+    var pl = p.planning;
+    var segs = segments(pl);
+    var bars = segs.map(function (s) {
+      var left = x(s.from.date), w = Math.max(6, x(s.to.date) - left);
+      var cls = "seg-bar " + s.cls + (s.from.approx ? " approx-start" : "") + (s.to.approx && s.cls !== "live" ? " approx-end" : "");
+      var tip = s.label + ": " + (s.from.raw || fmt(s.from.date, true)) + (s.cls === "live" ? "" : " to " + (s.to.raw || fmt(s.to.date, true)));
+      return '<div class="' + cls + '" style="left:' + left + "px;width:" + w + 'px" title="' + esc(tip) + '">' + (w > 60 ? esc(s.label) : "") + "</div>";
+    }).join("");
+    var endX = segs.length ? x(segs[segs.length - 1].cls === "live" ? segs[segs.length - 1].from.date : segs[segs.length - 1].to.date) : 0;
+    var tags = "";
+    var tagX = endX + (segs.length && segs[segs.length - 1].cls === "live" ? 150 : 8);
+    if (pl.pilot === "yes") { tags += '<span class="tl-tag pilot" style="left:' + tagX + 'px">Pilot</span>'; tagX += 52; }
+    var checks = checkDate(pl);
+    unparsed(pl).forEach(function (u) { tags += '<span class="tl-tag text" style="left:' + tagX + 'px">' + esc(u) + "</span>"; tagX += 140; });
+    var goMarker = "";
+    if (pl.goLive && pl.goLive.date) {
+      var gx = x(pl.goLive.date);
+      var glTip = goLiveMarkerLabel(pl);
+      var gDay = toDay(pl.goLive.date);
+      goMarker = '<div class="tl-go-live-marker" data-tl-golive-day="' + gDay + '" style="left:' + gx + 'px" title="' +
+        esc(glTip) + '"><span>' + esc(glTip) + "</span></div>";
+    }
+    var extent = projectRowExtent(pl);
+    var minDay = extent ? extent.min : "";
+    var maxDay = extent ? extent.max : "";
+    var checkMeta = checks.length
+      ? ' <span class="tbc tl-check-date" title="' + esc(checks.join(". ")) + '">Check date</span>' : "";
+    var picCtx = ui.tlGroupBy === "pic" ? contextPicId : null;
+    var meta = timelineRowPicHTML(p, picCtx) + " " + timelineStageBadgeHTML(p) + checkMeta;
+    var nameRow = '<div class="tl-name" data-tl-project-id="' + esc(p.id) + '" data-tl-min-day="' + minDay +
+      '" data-tl-max-day="' + maxDay + '"><div class="name">' + projectOpenBtn(p) +
+      '</div><div class="meta">' + meta +
+      '<button type="button" class="tl-edge-note" hidden data-tl-scroll-day="0" data-tl-project-id="' + esc(p.id) +
+      '"></button></div></div>';
+    var trackRow = '<div class="tl-track" data-tl-project-id="' + esc(p.id) + '" style="width:' + width + 'px">' +
+      gridLines + bars + goMarker + tags + "</div>";
+    return nameRow + trackRow;
+  }
 
   function tlRange(rows) {
     var min = Infinity, max = -Infinity;
@@ -2225,8 +2391,7 @@
     var wrap = $(".tl-wrap");
     if (!wrap) return;
     var rangeStart = tlWire.rangeStart;
-    var NAME_W = 250;
-    var trackW = Math.max(0, wrap.clientWidth - NAME_W);
+    var trackW = Math.max(0, wrap.clientWidth - TL_NAME_W);
     var viewStart = rangeStart + wrap.scrollLeft / PX_PER_DAY;
     var viewEnd = rangeStart + (wrap.scrollLeft + trackW) / PX_PER_DAY;
 
@@ -2236,7 +2401,8 @@
       var projectId = nameEl.getAttribute("data-tl-project-id");
       var pl = project(projectId) && project(projectId).planning;
       var noteBtn = nameEl.querySelector(".tl-edge-note");
-      var track = document.querySelector('.tl-wrap .tl-track[data-tl-project-id="' + projectId.replace(/"/g, "") + '"]');
+      var track = nameEl.nextElementSibling;
+      if (!track || !track.classList.contains("tl-track")) track = null;
       var marker = track && track.querySelector(".tl-go-live-marker");
       if (!noteBtn || !pl) return;
 
@@ -2325,83 +2491,68 @@
     }
     var gridLines = months.map(function (m) { return '<div class="tl-grid-line" style="left:' + x(m.iso) + 'px"></div>'; }).join("");
 
-    var groups = {};
-    var order = [];
-    drawn.forEach(function (p) {
-      var g = ui.tlGroup ? (p.planning.quarter || "No quarter") : "All projects";
-      if (!groups[g]) { groups[g] = []; order.push(g); }
-      groups[g].push(p);
-    });
-    if (ui.tlGroup) order.sort(quarterSort);
+    var groupList = timelineProjectsForRender(drawn);
 
     var rows = [];
     rows.push('<div class="tl-axis"><div class="corner">Project</div><div class="months" style="width:' + width + 'px">' +
       months.map(function (m) { return '<div class="month" style="left:' + x(m.iso) + 'px">' + esc(m.label) + "</div>"; }).join("") +
       "</div></div>");
 
-    order.forEach(function (g) {
-      rows.push('<div class="tl-group"><span class="stick">' + esc(g) + "</span></div>");
-      groups[g].sort(function (a, b) { return firstDay(a.planning) - firstDay(b.planning); }).forEach(function (p) {
-        var pl = p.planning;
-        var segs = segments(pl);
-        var bars = segs.map(function (s) {
-          var left = x(s.from.date), w = Math.max(6, x(s.to.date) - left);
-          var cls = "seg-bar " + s.cls + (s.from.approx ? " approx-start" : "") + (s.to.approx && s.cls !== "live" ? " approx-end" : "");
-          var tip = s.label + ": " + (s.from.raw || fmt(s.from.date, true)) + (s.cls === "live" ? "" : " to " + (s.to.raw || fmt(s.to.date, true)));
-          return '<div class="' + cls + '" style="left:' + left + "px;width:" + w + 'px" title="' + esc(tip) + '">' + (w > 60 ? esc(s.label) : "") + "</div>";
-        }).join("");
-        var endX = segs.length ? x(segs[segs.length - 1].cls === "live" ? segs[segs.length - 1].from.date : segs[segs.length - 1].to.date) : 0;
-        var tags = "";
-        var tagX = endX + (segs.length && segs[segs.length - 1].cls === "live" ? 150 : 8);
-        if (pl.pilot === "yes") { tags += '<span class="tl-tag pilot" style="left:' + tagX + 'px">Pilot</span>'; tagX += 52; }
-        var checks = checkDate(pl);
-        unparsed(pl).forEach(function (u) { tags += '<span class="tl-tag text" style="left:' + tagX + 'px">' + esc(u) + "</span>"; tagX += 140; });
-        var goMarker = "";
-        if (pl.goLive && pl.goLive.date) {
-          var gx = x(pl.goLive.date);
-          var glTip = goLiveMarkerLabel(pl);
-          var gDay = toDay(pl.goLive.date);
-          goMarker = '<div class="tl-go-live-marker" data-tl-golive-day="' + gDay + '" style="left:' + gx + 'px" title="' +
-            esc(glTip) + '"><span>' + esc(glTip) + "</span></div>";
-        }
-        var extent = projectRowExtent(pl);
-        var minDay = extent ? extent.min : "";
-        var maxDay = extent ? extent.max : "";
-        var checkMeta = checks.length
-          ? ' <span class="tbc tl-check-date" title="' + esc(checks.join(". ")) + '">Check date</span>' : "";
-        rows.push('<div class="tl-name" data-tl-project-id="' + esc(p.id) + '" data-tl-min-day="' + minDay +
-          '" data-tl-max-day="' + maxDay + '"><div class="name">' + projectOpenBtn(p) +
-          '</div><div class="meta">' + esc(picNames(p)) + checkMeta +
-          '<button type="button" class="tl-edge-note" hidden data-tl-scroll-day="0" data-tl-project-id="' + esc(p.id) +
-          '"></button></div></div>');
-        rows.push('<div class="tl-track" data-tl-project-id="' + esc(p.id) + '" style="width:' + width + 'px">' +
-          gridLines + bars + goMarker + tags + "</div>");
+    groupList.forEach(function (grp) {
+      if (grp.showHeader) rows.push(tlGroupHeaderHTML(grp));
+      if (grp.showHeader && ui.collapsedTlGroups[grp.groupKey]) return;
+      grp.projects.forEach(function (p) {
+        rows.push(timelineProjectRowsHTML(p, width, x, gridLines, grp.picId || ""));
       });
     });
 
-    var todayLine = '<div class="today" style="left:' + (250 + x(S.meta.today)) + 'px"><span>Today ' + esc(fmt(S.meta.today)) + "</span></div>";
+    var todayLine = '<div class="today" style="left:' + (TL_NAME_W + x(S.meta.today)) + 'px"><span>Today ' + esc(fmt(S.meta.today)) + "</span></div>";
 
     var picOpts = '<option value="">All PICs</option>' + people()
       .map(function (u) { return '<option value="' + esc(u.id) + '"' + (ui.tlPic === u.id ? " selected" : "") + ">" + esc(u.name) + "</option>"; }).join("");
 
     $("#screen").innerHTML =
       '<div class="toolbar"><h1>Timeline</h1>' +
-      '<label><input type="checkbox" id="tl-group"' + (ui.tlGroup ? " checked" : "") + "> Group by quarter</label>" +
+      '<span class="toolbar-label">Group by</span>' +
+      '<div class="seg" role="group" aria-label="Group by">' +
+      '<button type="button" data-tl-group-by="quarter" aria-pressed="' + (ui.tlGroupBy === "quarter") + '">Quarter</button>' +
+      '<button type="button" data-tl-group-by="pic" aria-pressed="' + (ui.tlGroupBy === "pic") + '">PIC</button>' +
+      '<button type="button" data-tl-group-by="none" aria-pressed="' + (ui.tlGroupBy === "none") + '">None</button></div>' +
       '<label>PIC <select id="tl-pic">' + picOpts + "</select></label>" +
       '<div class="legend"><span><i class="l-dev"></i>Development</span><span><i class="l-uat"></i>UAT</span>' +
       '<span><i class="l-live"></i>Live</span><span><i class="l-approx"></i>Rough date, like “mid Jan”</span></div>' +
       "</div>" +
       '<p class="toolbar note" style="padding-top:0;margin:0">From the Planning tab, ' + esc(S.meta.planningRead || "") +
       ". Pilot has no dates in the Planning tab, so it shows as a label.</p>" +
-      '<div class="tl-wrap"><div class="tl" style="width:' + (250 + width) + 'px">' + rows.join("") + todayLine + "</div></div>" +
+      '<div class="tl-wrap"><div class="tl" style="width:' + (TL_NAME_W + width) + 'px">' + rows.join("") + todayLine + "</div></div>" +
       '<section class="nodates"><h2>No dates to draw (' + noDates.length + ")</h2><ul>" +
       noDates.map(function (p) {
         var why = p.planning ? unparsed(p.planning).join(", ") : "Not in Planning";
         return "<li>" + projectOpenBtn(p) + (why ? ' <span class="hint">' + esc(why) + "</span>" : "") + "</li>";
       }).join("") + "</ul></section>";
 
-    $("#tl-group").addEventListener("change", function (e) { ui.tlGroup = e.target.checked; render(); });
+    $all("[data-tl-group-by]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        ui.tlGroupBy = b.getAttribute("data-tl-group-by");
+        render();
+      });
+    });
     $("#tl-pic").addEventListener("change", function (e) { ui.tlPic = e.target.value; render(); });
+    $all("[data-tl-group-collapse]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var key = btn.getAttribute("data-tl-group-collapse");
+        if (ui.collapsedTlGroups[key]) delete ui.collapsedTlGroups[key];
+        else ui.collapsedTlGroups[key] = true;
+        render();
+      });
+    });
+    $all("[data-tl-my-work]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        ui.myWorkDev = btn.getAttribute("data-tl-my-work");
+        ui.screen = "my-work";
+        render();
+      });
+    });
 
     // Per-row edge notes read scrollLeft; open near today, then wireTimeline (D51).
     var wrap = $(".tl-wrap");
@@ -2721,15 +2872,17 @@
 
   function standupStripRow(opts) {
     var sevCls = opts.sevCls || "sev-amber";
-    var proj = opts.projectName
-      ? '<div class="strip-project">' + esc(opts.projectName) + "</div>" : "";
     var ctx = opts.context ? '<span class="strip-context">' + esc(opts.context) + "</span>" : "";
     var badge = opts.badge ? " " + opts.badge : "";
+    var titleLine = '<div class="strip-title-line"><span class="strip-title-inline">' + esc(opts.title) + badge + "</span>";
+    if (opts.projectName) {
+      titleLine += '<span class="strip-project-inline"> · ' + esc(opts.projectName) + "</span>";
+    }
+    titleLine += "</div>";
     var attrs = ' data-attention-action="card" data-card-id="' + esc(opts.cardId) + '"';
     return '<li class="strip-row">' +
       '<span class="strip-initials" title="Owner">' + esc(opts.initials) + "</span>" +
-      '<div class="strip-body">' +
-      '<div class="strip-title">' + esc(opts.title) + badge + "</div>" + proj +
+      '<div class="strip-body">' + titleLine +
       '<div class="strip-detail"><span class="strip-problem ' + sevCls + '">' + esc(opts.problem) + "</span> " +
       ctx + "</div></div>" +
       '<button type="button" class="strip-action ' + sevCls + '"' + attrs + ">Open card</button></li>";

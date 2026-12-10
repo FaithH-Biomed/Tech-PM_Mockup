@@ -7,7 +7,7 @@ This is the single source of truth for this project's rules. `CLAUDE.md` imports
 
 A clickable mockup of Tech-PM, the Biomed Global dev team's project management tool (a Kanban board for eight devs and Daniell, who leads and also develops; names under "Team" in features.md).
 It is for review, not production: the team clicks through screens as they're ready, at any standup from Thu 10 Dec 2026. The Thu 17 Dec 2026 retro decides the defaults still marked "to confirm".
-The real app is built separately on FrameIO; nothing here is reused as app code.
+The real app is built separately inside Kulify (D55); nothing here is reused as app code.
 
 - Screens: a screen goes into the top bar as soon as it has something to show, even if thin; it doesn't wait for the retro. Built: Team board (F01), Timeline (F14), My work (F15), Tickets queue (F05, thin) and Standup view (F11; present mode not yet). Reports (F20) stay disabled until built. The Project page (F16) opens from project names on the board, the Timeline and system names in the Tickets queue—not from the top bar.
 - Feature notes (F01 to F21) and decisions (Dnn) are the spec: [features.md](features.md). Read it before planning any change, and say which feature, decision or bug the change serves.
@@ -20,6 +20,7 @@ The real app is built separately on FrameIO; nothing here is reused as app code.
 - `index.html`: the shell. `styles.css`: all styling. `app.js`: all behaviour, one IIFE in strict mode, grouped into `// ---------- Section ----------` blocks (Constants, State, Helpers, Projects, Dialog helper, Moves, Board, Back of the card, Timeline, Jira sync, Tickets queue, Project page, My work, Standup view, Shell). `data.js`: the mock data, as `window.MOCK`, filled from the Technical Update sheet.
 - All data comes from `data.js`. `app.js` never hard-codes people, projects or cards. "Today" is `MOCK.meta.today`, never the real clock, so the mockup looks the same on any day.
 - Nothing is saved: state lives in memory, and "Reset the mockup" goes back to `data.js`. Don't add localStorage, cookies or network calls.
+- Look: follow Kulify's DESIGN.md (D56): compact shell, flat surfaces, one teal accent for the primary action and current location, status colours always with a label, the back of the card as a right side panel (400px) that keeps the board visible, modals only for confirmations, no emoji as icons.
 - Escape anything from data before putting it into HTML (use `esc()`).
 - Check (syntax): `node --check app.js && node --check data.js`. Node.js is installed; use it only for checks, never as a runtime dependency.
 - Full gate: the syntax check above and `node doc-temp/check-data.js`, then open `index.html` in a browser by hand (`index.html?verify=1` collects uncaught errors), check the console has no errors, and walk the scenarios ticked in `doc-temp/tasks.md` (or the ones the change touches). Say which were walked by hand and which weren't.

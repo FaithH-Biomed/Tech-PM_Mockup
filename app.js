@@ -70,6 +70,8 @@
     collapsedRows: {}
   };
 
+  var tlWire = { onScroll: null, onResize: null, raf: 0, rangeStart: 0 };
+
   function reset() {
     S = JSON.parse(JSON.stringify(ORIGINAL));
     if (!ui.viewer) ui.viewer = S.meta.defaultViewer || leadId();
@@ -1192,13 +1194,46 @@
     }).length;
   }
 
+  function goLiveChipLabel(pl) {
+    var gl = pl && pl.goLive;
+    if (!gl) return "";
+    if (gl.approx && gl.raw) return "Go-live " + gl.raw;
+    if (gl.date) return "Go-live " + stripDateLabel(gl.date, !!gl.approx);
+    return "Go-live " + (gl.raw || "");
+  }
+
+  function goLiveIsUpcoming(p) {
+    var gl = p.planning && p.planning.goLive;
+    return !!(gl && gl.date && toDay(gl.date) > today());
+  }
+
+  function rowheadMetaText(rowCards, area) {
+    var stuckN = rowCards.filter(isStuck).length;
+    var parts = [rowCards.length + " cards"];
+    if (stuckN > 0) parts.push(stuckN + " stuck");
+    if (area === "maintenance") parts.push("Maintenance");
+    return parts.join(" · ");
+  }
+
+  function projectPicChipsHTML(p) {
+    var chips = (p.pics || []).map(function (id) {
+      var u = user(id);
+      if (!u) return "";
+      return '<span title="' + esc(u.name) + '">' + esc(u.initials) + "</span>";
+    }).join("");
+    return chips ? '<span class="who rowhead-who">' + chips + "</span>" : "";
+  }
+
   function goLiveChipHTML(p) {
-    var pl = p.planning;
-    if (!pl || !pl.goLive) return "";
-    var gl = pl.goLive;
-    var text = gl.date ? fmt(gl.date, true) : (gl.raw || "");
-    if (!text) return "";
-    return '<span class="go-live-chip" title="Planning go-live">Go-live ' + esc(text) + "</span>";
+    if (!goLiveIsUpcoming(p)) return "";
+    var label = goLiveChipLabel(p.planning);
+    if (!label) return "";
+    return '<span class="go-live-chip" title="Planning go-live">' + esc(label) + "</span>";
+  }
+
+  function rowheadBandHTML(innerLine, extraCls) {
+    return '<div class="rowhead-band' + (extraCls ? " " + extraCls : "") + '">' +
+      '<div class="rowhead-sticky"><div class="rowhead-line">' + innerLine + "</div></div></div>";
   }
 
   function collectAttentionItems() {
@@ -1517,7 +1552,6 @@
     var cards = S.cards.filter(onBoard).filter(visibleByFilter);
     var html = [];
 
-    html.push('<div class="colhead corner">' + (ui.byPerson ? "Person" : "Project") + "</div>");
     STAGES.forEach(function (st) {
       html.push('<div class="colhead"><span>' + esc(st) + '</span><button type="button" class="info" data-info="' +
         esc(st) + '" aria-label="What ' + esc(st) + ' means">i</button></div>');
@@ -1528,9 +1562,11 @@
     html.push('<div class="area"><span class="stick">Urgent <small>Any dev can flag work urgent, following the team’s urgent policy. ' +
       "Every flag is logged. Doesn’t count toward the limit.</small>" +
       '<span class="tbc" title="D44: Daniell still to confirm. The urgent policy is agreed at the 17 Dec retro.">Any dev flags urgent: to confirm</span></span></div>');
-    html.push('<div class="rowhead urgent"><div class="name">Urgent</div><div class="meta">' +
-      urgent.length + (urgent.length === 1 ? " card" : " cards") + "</div></div>");
-    html.push(cellsHTML("urgent", urgent, { urgent: true, canAdd: true }));
+    html.push('<div class="board-row">' + rowheadBandHTML(
+      '<div class="name urgent-name">Urgent</div><span class="rowhead-meta">' +
+      urgent.length + (urgent.length === 1 ? " card" : " cards") + "</span>",
+      "rowhead-band-urgent"
+    ) + cellsHTML("urgent", urgent, { urgent: true, canAdd: true }) + "</div>");
 
     // Build area
     html.push('<div class="area"><span class="stick">Build <small>' +
@@ -1542,18 +1578,19 @@
         var mine = cards.filter(function (c) { return rowOf(c) === key; });
         if (ui.devFilter && ui.devFilter !== u.id) return;
         var n = wipCount(u.id);
-        html.push('<div class="rowhead"><div class="rowhead-line"><div class="name">' + esc(u.name) +
+        html.push('<div class="board-row">' + rowheadBandHTML(
+          '<div class="name">' + esc(u.name) +
           '<span class="counter ' + counterClass(n) + '" title="Working on, against the soft limit">' + n + "/" + S.settings.wipLimit + "</span></div>" +
-          '<span class="rowhead-meta">' + mine.length + (mine.length === 1 ? " card" : " cards") + "</span></div></div>");
-        html.push(cellsHTML(key, mine, {}));
+          '<span class="rowhead-meta">' + mine.length + (mine.length === 1 ? " card" : " cards") + "</span>"
+        ) + cellsHTML(key, mine, {}) + "</div>");
       });
     } else {
       buildProjectsForBoard().forEach(function (p) {
         var key = "p:" + p.id;
         var mine = cards.filter(function (c) { return rowOf(c) === key; });
         if (ui.devFilter && !projectVisibleForDevFilter(p)) return;
-        html.push(projectHead(p, mine));
-        if (!ui.collapsedRows[key]) html.push(cellsHTML(key, mine, { canAdd: true, projectId: p.id }));
+        html.push('<div class="board-row">' + projectHead(p, mine) +
+          (ui.collapsedRows[key] ? "" : cellsHTML(key, mine, { canAdd: true, projectId: p.id })) + "</div>");
       });
     }
 
@@ -1564,8 +1601,8 @@
       var key = "p:" + p.id;
       var mine = cards.filter(function (c) { return rowOf(c) === key; });
       if (ui.devFilter && !projectVisibleForDevFilter(p)) return;
-      html.push(projectHead(p, mine, ui.byPerson ? { link: false } : {}));
-      if (!ui.collapsedRows[key]) html.push(cellsHTML(key, mine, { canAdd: true, projectId: p.id }));
+      html.push('<div class="board-row">' + projectHead(p, mine, ui.byPerson ? { link: false } : {}) +
+        (ui.collapsedRows[key] ? "" : cellsHTML(key, mine, { canAdd: true, projectId: p.id })) + "</div>");
     });
 
     // Pending Handshake
@@ -1585,18 +1622,16 @@
     var collapsed = !!ui.collapsedRows[key];
     var flags = p.notInPlanning ? ' <span class="tbc" style="border-style:solid">Not in Planning</span>' : "";
     var nameCell = opts.link === false ? esc(p.name) : projectOpenBtn(p);
-    var stuckN = rowCards.filter(isStuck).length;
-    var meta = rowCards.length + " cards · " + stuckN + " stuck" +
-      (p.area === "maintenance" ? " · Maintenance" : "");
-    return '<div class="rowhead' + (collapsed ? " row-collapsed" : "") + '">' +
-      '<div class="rowhead-line">' +
-      '<button type="button" class="row-collapse" data-row-collapse="' + esc(key) + '" aria-expanded="' + !collapsed +
+    var meta = rowheadMetaText(rowCards, p.area);
+    var line = '<button type="button" class="row-collapse" data-row-collapse="' + esc(key) + '" aria-expanded="' + !collapsed +
       '" title="Collapse row">' + (collapsed ? "▸" : "▾") + "</button>" +
       '<div class="name">' + nameCell + flags + "</div>" +
+      projectPicChipsHTML(p) +
+      '<span class="rowhead-stage">' + esc(p.stage) + "</span>" +
       '<span class="rowhead-meta">' + esc(meta) + "</span>" +
       goLiveChipHTML(p) +
-      '<button type="button" class="btn btn-ghost btn-sm project-menu-btn" data-project-menu-btn="' + esc(p.id) + '">Project menu</button>' +
-      "</div></div>";
+      '<button type="button" class="btn btn-ghost btn-sm project-menu-btn" data-project-menu-btn="' + esc(p.id) + '">Project menu</button>';
+    return rowheadBandHTML(line, collapsed ? "row-collapsed" : "");
   }
 
   function renderBoard() {
@@ -2136,18 +2171,137 @@
     return out;
   }
 
-  function timelineProjectOutsideRange(p, range) {
-    var pl = p.planning;
-    if (!pl) return false;
-    var outside = false;
-    segments(pl).forEach(function (s) {
-      if (toDay(s.from.date) < range.start || toDay(s.to.date) > range.end) outside = true;
+  function projectRowExtent(pl) {
+    var segs = segments(pl);
+    var min = Infinity;
+    var max = -Infinity;
+    segs.forEach(function (s) {
+      min = Math.min(min, toDay(s.from.date));
+      max = Math.max(max, toDay(s.to.date));
     });
     if (pl.goLive && pl.goLive.date) {
       var g = toDay(pl.goLive.date);
-      if (g < range.start || g > range.end) outside = true;
+      min = Math.min(min, g);
+      max = Math.max(max, g);
     }
-    return outside;
+    if (min === Infinity) return null;
+    return { min: min, max: max };
+  }
+
+  function monthLabel(iso) {
+    var p = iso.split("-");
+    return MONTHS[+p[1] - 1];
+  }
+
+  function goLiveMarkerLabel(pl) {
+    return goLiveChipLabel(pl);
+  }
+
+  function timelineEdgeNoteText(pl, side) {
+    if (side === "left") {
+      if (pl.goLive && pl.goLive.date) return "\u2039 Live since " + monthLabel(pl.goLive.date);
+      var segsL = segments(pl);
+      if (!segsL.length) return "";
+      var lastEnd = segsL.reduce(function (best, s) {
+        var d = toDay(s.to.date);
+        return d > best ? d : best;
+      }, -Infinity);
+      return "\u2039 Ended " + monthLabel(fromDay(lastEnd));
+    }
+    if (side === "right") {
+      var start = pl.handshake && pl.handshake.date ? pl.handshake.date
+        : pl.start && pl.start.date ? pl.start.date : null;
+      if (!start) {
+        var segsR = segments(pl);
+        if (segsR.length) start = segsR[0].from.date;
+      }
+      if (!start) return "";
+      return "Starts " + monthLabel(start) + " \u203a";
+    }
+    return "";
+  }
+
+  function updateTimelineViewport() {
+    var wrap = $(".tl-wrap");
+    if (!wrap) return;
+    var rangeStart = tlWire.rangeStart;
+    var NAME_W = 250;
+    var trackW = Math.max(0, wrap.clientWidth - NAME_W);
+    var viewStart = rangeStart + wrap.scrollLeft / PX_PER_DAY;
+    var viewEnd = rangeStart + (wrap.scrollLeft + trackW) / PX_PER_DAY;
+
+    $all(".tl-name[data-tl-min-day]").forEach(function (nameEl) {
+      var minDay = +nameEl.getAttribute("data-tl-min-day");
+      var maxDay = +nameEl.getAttribute("data-tl-max-day");
+      var projectId = nameEl.getAttribute("data-tl-project-id");
+      var pl = project(projectId) && project(projectId).planning;
+      var noteBtn = nameEl.querySelector(".tl-edge-note");
+      var track = document.querySelector('.tl-wrap .tl-track[data-tl-project-id="' + projectId.replace(/"/g, "") + '"]');
+      var marker = track && track.querySelector(".tl-go-live-marker");
+      if (!noteBtn || !pl) return;
+
+      var whollyLeft = maxDay < viewStart;
+      var whollyRight = minDay > viewEnd;
+      if (whollyLeft) {
+        var txtL = timelineEdgeNoteText(pl, "left");
+        if (txtL) {
+          noteBtn.textContent = txtL;
+          noteBtn.hidden = false;
+          noteBtn.setAttribute("data-tl-scroll-day", String(minDay));
+        } else noteBtn.hidden = true;
+      } else if (whollyRight) {
+        var txtR = timelineEdgeNoteText(pl, "right");
+        if (txtR) {
+          noteBtn.textContent = txtR;
+          noteBtn.hidden = false;
+          noteBtn.setAttribute("data-tl-scroll-day", String(maxDay));
+        } else noteBtn.hidden = true;
+      } else {
+        noteBtn.hidden = true;
+      }
+
+      if (marker) {
+        var gDay = +marker.getAttribute("data-tl-golive-day");
+        if (gDay < viewStart || gDay > viewEnd) marker.classList.add("tl-off-view");
+        else marker.classList.remove("tl-off-view");
+      }
+    });
+  }
+
+  function scheduleTimelineViewport() {
+    if (tlWire.raf) return;
+    tlWire.raf = requestAnimationFrame(function () {
+      tlWire.raf = 0;
+      updateTimelineViewport();
+    });
+  }
+
+  function wireTimeline(rangeStart) {
+    var wrap = $(".tl-wrap");
+    if (!wrap) return;
+    tlWire.rangeStart = rangeStart;
+    if (tlWire.onScroll) {
+      wrap.removeEventListener("scroll", tlWire.onScroll);
+      window.removeEventListener("resize", tlWire.onResize);
+    }
+    tlWire.onScroll = scheduleTimelineViewport;
+    tlWire.onResize = scheduleTimelineViewport;
+    wrap.addEventListener("scroll", tlWire.onScroll);
+    window.addEventListener("resize", tlWire.onResize);
+
+    if (!wrap.dataset.tlEdgeClick) {
+      wrap.dataset.tlEdgeClick = "1";
+      wrap.addEventListener("click", function (e) {
+        var btn = e.target.closest(".tl-edge-note");
+        if (!btn || btn.hidden) return;
+        var day = +btn.getAttribute("data-tl-scroll-day");
+        var scrollX = (day - tlWire.rangeStart) * PX_PER_DAY - 80;
+        wrap.scrollLeft = Math.max(0, Math.min(scrollX, wrap.scrollWidth - wrap.clientWidth));
+        scheduleTimelineViewport();
+      });
+    }
+
+    scheduleTimelineViewport();
   }
 
   function renderTimeline() {
@@ -2201,28 +2355,31 @@
         var tagX = endX + (segs.length && segs[segs.length - 1].cls === "live" ? 150 : 8);
         if (pl.pilot === "yes") { tags += '<span class="tl-tag pilot" style="left:' + tagX + 'px">Pilot</span>'; tagX += 52; }
         var checks = checkDate(pl);
-        if (checks.length) { tags += '<span class="tl-tag check" style="left:' + tagX + 'px" title="' + esc(checks.join(". ")) + '">Check date</span>'; tagX += 90; }
         unparsed(pl).forEach(function (u) { tags += '<span class="tl-tag text" style="left:' + tagX + 'px">' + esc(u) + "</span>"; tagX += 140; });
         var goMarker = "";
         if (pl.goLive && pl.goLive.date) {
           var gx = x(pl.goLive.date);
-          var glTip = "Go Live " + (pl.goLive.raw || fmt(pl.goLive.date, true));
-          goMarker = '<div class="tl-go-live-marker" style="left:' + gx + 'px" title="' + esc(glTip) + '"><span>Go Live</span></div>';
+          var glTip = goLiveMarkerLabel(pl);
+          var gDay = toDay(pl.goLive.date);
+          goMarker = '<div class="tl-go-live-marker" data-tl-golive-day="' + gDay + '" style="left:' + gx + 'px" title="' +
+            esc(glTip) + '"><span>' + esc(glTip) + "</span></div>";
         }
-
-        rows.push('<div class="tl-name"><div class="name">' + projectOpenBtn(p) + '</div><div class="meta">' + esc(picNames(p)) +
-          (checks.length ? ' <span class="tbc" title="' + esc(checks.join(". ")) + '">Check date</span>' : "") + "</div></div>");
-        rows.push('<div class="tl-track" style="width:' + width + 'px">' + gridLines + bars + goMarker + tags + "</div>");
+        var extent = projectRowExtent(pl);
+        var minDay = extent ? extent.min : "";
+        var maxDay = extent ? extent.max : "";
+        var checkMeta = checks.length
+          ? ' <span class="tbc tl-check-date" title="' + esc(checks.join(". ")) + '">Check date</span>' : "";
+        rows.push('<div class="tl-name" data-tl-project-id="' + esc(p.id) + '" data-tl-min-day="' + minDay +
+          '" data-tl-max-day="' + maxDay + '"><div class="name">' + projectOpenBtn(p) +
+          '</div><div class="meta">' + esc(picNames(p)) + checkMeta +
+          '<button type="button" class="tl-edge-note" hidden data-tl-scroll-day="0" data-tl-project-id="' + esc(p.id) +
+          '"></button></div></div>');
+        rows.push('<div class="tl-track" data-tl-project-id="' + esc(p.id) + '" style="width:' + width + 'px">' +
+          gridLines + bars + goMarker + tags + "</div>");
       });
     });
 
     var todayLine = '<div class="today" style="left:' + (250 + x(S.meta.today)) + 'px"><span>Today ' + esc(fmt(S.meta.today)) + "</span></div>";
-
-    var outsideTimeline = drawn.filter(function (p) { return timelineProjectOutsideRange(p, range); }).length;
-    var edgeNote = outsideTimeline
-      ? '<p class="tl-edge-note" role="note">' + outsideTimeline + " project" +
-        (outsideTimeline === 1 ? "" : "s") + " extend outside this chart — scroll horizontally (D51).</p>"
-      : "";
 
     var picOpts = '<option value="">All PICs</option>' + people()
       .map(function (u) { return '<option value="' + esc(u.id) + '"' + (ui.tlPic === u.id ? " selected" : "") + ">" + esc(u.name) + "</option>"; }).join("");
@@ -2236,7 +2393,6 @@
       "</div>" +
       '<p class="toolbar note" style="padding-top:0;margin:0">From the Planning tab, ' + esc(S.meta.planningRead || "") +
       ". Pilot has no dates in the Planning tab, so it shows as a label.</p>" +
-      edgeNote +
       '<div class="tl-wrap"><div class="tl" style="width:' + (250 + width) + 'px">' + rows.join("") + todayLine + "</div></div>" +
       '<section class="nodates"><h2>No dates to draw (' + noDates.length + ")</h2><ul>" +
       noDates.map(function (p) {
@@ -2247,9 +2403,10 @@
     $("#tl-group").addEventListener("change", function (e) { ui.tlGroup = e.target.checked; render(); });
     $("#tl-pic").addEventListener("change", function (e) { ui.tlPic = e.target.value; render(); });
 
-    // Start the view near today
+    // Per-row edge notes read scrollLeft; open near today, then wireTimeline (D51).
     var wrap = $(".tl-wrap");
     wrap.scrollLeft = Math.max(0, x(S.meta.today) - 200);
+    wireTimeline(range.start);
   }
 
   function firstDay(pl) {

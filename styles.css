@@ -21,7 +21,6 @@
   --head-font: "Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif;
   --body-font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
 
-  --row-head: 232px;
   --col-min: 196px;
 }
 
@@ -186,7 +185,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
   outline: 2px solid var(--ticket);
   outline-offset: 2px;
 }
-.rowhead.urgent .proj-open { color: var(--urgent); }
+.rowhead-band-urgent .proj-open { color: var(--urgent); }
 .tq-systems,
 .tq-section {
   padding: 0 16px 16px;
@@ -441,8 +440,11 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .strip-row .strip-action { margin-left: auto; }
 .board {
   display: grid;
-  grid-template-columns: var(--row-head) repeat(6, minmax(var(--col-min), 1fr));
-  min-width: calc(var(--row-head) + 6 * var(--col-min));
+  grid-template-columns: repeat(6, minmax(var(--col-min), 1fr));
+  min-width: calc(6 * var(--col-min));
+}
+.board-row {
+  display: contents;
 }
 .colhead {
   position: sticky;
@@ -460,7 +462,6 @@ button, select, input, textarea { font: inherit; color: inherit; }
   gap: 6px;
   border-right: 1px solid #3a4a4f;
 }
-.colhead.corner { left: 0; z-index: 4; }
 .info {
   border: 1px solid #8fa3a8;
   background: none;
@@ -497,34 +498,64 @@ button, select, input, textarea { font: inherit; color: inherit; }
 }
 .area small { font-family: var(--body-font); font-weight: 400; font-size: 13px; color: var(--ink-soft); }
 
-.rowhead {
+.rowhead-band {
+  grid-column: 1 / -1;
+  background: #fafbfa;
+  border-bottom: 1px solid var(--grid);
+  padding: 6px 10px;
+}
+.rowhead-band-urgent {
+  background: var(--urgent-wash);
+  border-left: 6px solid var(--urgent);
+}
+.rowhead-band-urgent .urgent-name { color: var(--urgent); font-family: var(--head-font); font-weight: 600; }
+.rowhead-sticky {
   position: sticky;
   left: 0;
   z-index: 2;
-  background: #fafbfa;
-  border-right: 2px solid var(--grid-strong);
-  border-bottom: 1px solid var(--grid);
-  padding: 8px 10px;
+  display: inline-flex;
+  max-width: 100%;
+  background: inherit;
+  padding-right: 8px;
 }
+.rowhead-band-urgent .rowhead-sticky { background: var(--urgent-wash); }
 .rowhead-line {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px 10px;
   min-width: 0;
 }
-.rowhead .name {
+.rowhead-band .name {
   font-family: var(--head-font);
   font-weight: 600;
   font-size: 15px;
   line-height: 1.2;
   flex: 0 1 auto;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .rowhead-meta {
   font-size: 12px;
   color: var(--ink-soft);
-  flex: 1 1 120px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.rowhead-who {
+  flex: 0 0 auto;
+  display: inline-flex;
+  gap: 4px;
+}
+.rowhead-stage {
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--grid-strong);
+  background: #fff;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .go-live-chip {
   font-size: 11px;
@@ -533,6 +564,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
   border: 1px solid var(--grid-strong);
   background: #fff;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 .row-collapse {
   border: 1px solid var(--grid);
@@ -543,8 +575,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
   line-height: 1;
   flex-shrink: 0;
 }
-.project-menu-btn { flex-shrink: 0; }
-.rowhead .meta { font-size: 13px; color: var(--ink-soft); margin-top: 4px; }
+.project-menu-btn { flex-shrink: 0; margin-left: auto; }
 .went-live-earlier {
   display: block;
   width: 100%;
@@ -562,15 +593,6 @@ button, select, input, textarea { font: inherit; color: inherit; }
   flex-direction: column;
   gap: 8px;
   margin-top: 8px;
-}
-.rowhead .stage {
-  display: inline-block;
-  margin-top: 6px;
-  font-size: 12px;
-  padding: 1px 8px;
-  border: 1px solid var(--grid-strong);
-  border-radius: 10px;
-  background: #fff;
 }
 .project-controls {
   margin-top: 8px;
@@ -599,7 +621,6 @@ button, select, input, textarea { font: inherit; color: inherit; }
   padding: 2px 8px;
   align-self: flex-start;
 }
-.rowhead .project-controls .chk { display: block; margin: 2px 0; }
 .project-page .project-controls { margin-bottom: 20px; }
 .project-history { margin: 0; padding-left: 1.2rem; }
 .standup { padding: 0 0 24px; }
@@ -619,8 +640,6 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .popover-wide ul { margin: 8px 0 0; padding-left: 1.2rem; font-size: 13px; }
 .checklist-item { margin-bottom: 12px; }
 .handshake .proj-open { font-weight: normal; font-size: inherit; }
-.rowhead.urgent { background: var(--urgent-wash); border-left: 6px solid var(--urgent); }
-.rowhead.urgent .name { color: var(--urgent); }
 
 .counter {
   display: inline-block;
@@ -980,22 +999,44 @@ dialog .actions { display: flex; justify-content: flex-end; gap: 8px; }
   bottom: 4px;
   width: 2px;
   background: #2f6b4f;
-  z-index: 2;
+  z-index: 1;
   pointer-events: none;
+}
+.tl-go-live-marker.tl-off-view {
+  visibility: hidden;
 }
 .tl-go-live-marker span {
   position: absolute;
-  top: -2px;
-  left: 4px;
+  bottom: 100%;
+  right: 0;
+  margin-bottom: 2px;
+  padding-right: 2px;
   font-size: 10px;
   font-weight: 600;
   color: #2f6b4f;
   white-space: nowrap;
+  text-align: right;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.tl-edge-note {
-  margin: 0 16px 8px;
-  font-size: 13px;
-  color: var(--ink-soft);
+.tl-name .meta .tl-edge-note {
+  display: block;
+  margin: 4px 0 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--link);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.tl-name .meta .tl-edge-note[hidden] {
+  display: none;
+}
+.tl-check-date {
+  margin-left: 4px;
 }
 .tl-grid-line {
   position: absolute;
@@ -1028,7 +1069,6 @@ dialog .actions { display: flex; justify-content: flex-end; gap: 8px; }
   white-space: nowrap;
 }
 .tl-tag.pilot { background: #fff; border: 1px solid var(--ink); color: var(--ink); }
-.tl-tag.check { background: #fff1d6; border: 1px solid var(--amber); color: var(--wait-ink); }
 .tl-tag.text { background: #fff; border: 1px dashed var(--grid-strong); color: var(--ink-soft); }
 .today {
   position: absolute;
@@ -1086,7 +1126,7 @@ dialog .actions { display: flex; justify-content: flex-end; gap: 8px; }
 }
 
 @media (max-width: 760px) {
-  :root { --row-head: 150px; --col-min: 170px; }
+  :root { --col-min: 170px; }
   .topbar { flex-wrap: wrap; gap: 10px; }
   .viewer { margin-left: 0; }
 }

@@ -4,35 +4,69 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tech-PM mockup</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
+  <script>
+  (function () {
+    try {
+      var t = localStorage.getItem("techpm.mockup.theme");
+      if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+    } catch (e) { /* blocked storage */ }
+  })();
+  </script>
 </head>
 <body>
-  <div class="mock-strip" role="note">
-    <div class="tape" aria-hidden="true"><span>Mockup</span></div>
-    <p id="mock-note">Mockup for review. Sample data. Nothing is saved.</p>
-    <button type="button" id="reset">Reset the mockup</button>
+  <div class="app-shell">
+    <aside class="app-rail" aria-label="Primary">
+      <a class="rail-brand" href="#/overview" aria-label="Kulify home">K</a>
+      <nav class="rail-nav" aria-label="Main">
+        <button type="button" class="rail-item" data-rail="overview" data-hash="#/overview" data-icon="layout-dashboard" data-tip="Overview">Overview</button>
+        <button type="button" class="rail-item" data-rail="work" data-hash="#/work/board" data-icon="briefcase" data-tip="Work">Work</button>
+        <button type="button" class="rail-item" data-rail="projects" aria-disabled="true" data-icon="folder" data-tip="Projects — not in the mockup">Projects</button>
+        <button type="button" class="rail-item" aria-disabled="true" data-icon="app-window" data-tip="Applications — not in the mockup">Applications</button>
+        <button type="button" class="rail-item" aria-disabled="true" data-icon="rocket" data-tip="Deployments — not in the mockup">Deployments</button>
+        <button type="button" class="rail-item" aria-disabled="true" data-icon="map" data-tip="Server map — not in the mockup">Server map</button>
+        <button type="button" class="rail-item" aria-disabled="true" data-icon="users" data-tip="Team — not in the mockup">Team</button>
+        <button type="button" class="rail-item" aria-disabled="true" data-icon="terminal" data-tip="API client — not in the mockup">API client</button>
+      </nav>
+      <div class="rail-bottom">
+        <button type="button" class="rail-item" aria-disabled="true" data-icon="settings" data-tip="System — not in the mockup">System</button>
+        <button type="button" class="rail-item" aria-disabled="true" data-icon="shield" data-tip="Admin — not in the mockup">Admin</button>
+        <button type="button" class="rail-item rail-avatar" id="account-btn" aria-haspopup="true" aria-expanded="false" data-tip="Account">FA</button>
+      </div>
+    </aside>
+
+    <div class="app-main">
+      <div class="mock-banner" role="note">
+        <p id="mock-note">Mockup for review. Sample data. Nothing is saved.</p>
+      </div>
+      <header class="app-header">
+        <div class="app-header-text">
+          <h1 id="header-title">Work</h1>
+          <p id="header-desc">Team board and delivery views</p>
+        </div>
+        <div class="app-header-actions" id="header-actions"></div>
+      </header>
+      <nav class="work-tabs" id="work-tabs" aria-label="Work views">
+        <a class="work-tab" href="#/work/board" data-tab="board">Board</a>
+        <a class="work-tab" href="#/work/my-work" data-tab="my-work">My work</a>
+        <a class="work-tab" href="#/work/tickets" data-tab="tickets">Tickets <span class="tab-badge" id="tab-badge-tickets" hidden></span></a>
+        <a class="work-tab" href="#/work/timeline" data-tab="timeline">Timeline</a>
+        <a class="work-tab" href="#/work/standup" data-tab="standup">Standup</a>
+        <a class="work-tab work-tab-disabled" href="#/work/reports" data-tab="reports" aria-disabled="true">Reports <small>Not built yet</small></a>
+      </nav>
+      <main id="screen" class="app-content"></main>
+    </div>
   </div>
 
-  <header class="topbar">
-    <div class="brand">Tech-PM</div>
-    <nav class="nav" aria-label="Screens">
-      <button type="button" data-screen="board" aria-current="page">Team board</button>
-      <button type="button" data-screen="timeline">Timeline</button>
-      <button type="button" data-screen="my-work">My work</button>
-      <button type="button" data-screen="standup">Standup view</button>
-      <button type="button" data-screen="tickets">Tickets queue</button>
-      <button type="button" disabled title="Not built yet">Reports</button>
-    </nav>
-    <label class="viewer">Viewing as
-      <select id="viewer"></select>
-    </label>
-  </header>
-
-  <main id="screen"></main>
-
-  <div id="drawer-root"></div>
+  <div id="panel-root"></div>
+  <div id="popover-root"></div>
   <dialog id="dialog"></dialog>
   <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+  <div id="tooltip" class="tooltip-float" role="tooltip" hidden></div>
+  <div id="account-popover-root"></div>
 
   <script>
   // ?verify=1: collect uncaught errors for the automated mockup gate (not used in review).

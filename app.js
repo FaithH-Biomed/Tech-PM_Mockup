@@ -12,7 +12,7 @@
   var PENDING = ["Pending Review", "Pending Testing", "Pending Deploy"];
   var COUNTED_FOR_STUCK = ["Working on", "Pending Review", "Pending Testing", "Pending Deploy"];
   var BUILD_STAGES = ["Development", "Pilot", "UAT", "Live"];
-  var TOP_NAV_SCREENS = ["board", "timeline", "my-work", "standup", "tickets"];
+  var TOP_NAV_SCREENS = ["board", "timeline", "my-work", "standup", "tickets", "reports"];
   var PROJECT_STAGES = ["Pending Handshake", "Development", "Pilot", "UAT", "Live", "Completed"];
   var PROJECT_STAGE_NORM = "The PIC usually moves their own project (to confirm at the 17 Dec retro).";
   var PROJECT_STAGE_INFO = {
@@ -63,12 +63,14 @@
     drawerCardId: "",
     myWorkDev: "",
     standupDevFilter: "",
+    standupSinceOverride: "",
     buildRowSort: "default",
     attentionExpanded: false,
     attentionCollapsed: false,
     comingUpExpanded: false,
     comingUpCollapsed: false,
-    collapsedRows: {}
+    collapsedRows: {},
+    ticketFilter: "all"
   };
 
   var tlWire = { onScroll: null, onResize: null, raf: 0, rangeStart: 0 };
@@ -97,6 +99,391 @@
   }
   function $(sel, root) { return (root || document).querySelector(sel); }
   function $all(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+
+  // ---------- Kulify shell helpers (D56, D57) ----------
+
+  var THEME_KEY = "techpm.mockup.theme";
+  var WORK_SCREENS = ["board", "my-work", "tickets", "timeline", "standup", "reports"];
+  var WORK_TAB_DESC = {
+    board: "Team Kanban and project rows (F01)",
+    "my-work": "Your cards across stages (F15)",
+    tickets: "Sample Jira queue and systems (F05)",
+    timeline: "Planning dates from the Technical Update sheet (F14)",
+    standup: "Snapshot since the last standup (F11)",
+    reports: "Export views — not built yet (F20)"
+  };
+  var pendingDeleteUndo = null;
+
+  var ICONS = {
+    "arrow-left": '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>',
+    "chevron-right": '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>',
+    "chevron-down": '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
+    x: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
+    info: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>',
+    trash: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>',
+    undo: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>',
+    alert: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>',
+    check: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>',
+    clock: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>',
+    plus: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>',
+    "layout-dashboard": '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>',
+    briefcase: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/><rect width="20" height="14" x="2" y="6" rx="2"/></svg>',
+    folder: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>',
+    "app-window": '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="M10 4v4"/><path d="M2 8h20"/><path d="M6 4v4"/></svg>',
+    rocket: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg>',
+    map: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"/><path d="M15 5.764v15"/><path d="M9 3.236v15"/></svg>',
+    users: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+    terminal: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19h8"/><path d="m6 17 4-4-4-4"/><rect width="20" height="16" x="2" y="4" rx="2"/></svg>',
+    settings: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>',
+    shield: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>'
+  };
+
+  function icon(name) { return ICONS[name] || ""; }
+
+  function setHeader(title, description, actionsHtml) {
+    $("#header-title").textContent = title;
+    var descEl = $("#header-desc");
+    if (description) {
+      descEl.textContent = description;
+      descEl.hidden = false;
+    } else {
+      descEl.textContent = "";
+      descEl.hidden = true;
+    }
+    $("#header-actions").innerHTML = actionsHtml || "";
+  }
+
+  function avatarHtml(userId, sizeClass) {
+    var u = user(userId);
+    var ini = u ? u.initials : "?";
+    return '<span class="avatar ' + esc(sizeClass || "avatar-20") + '">' + esc(ini) + "</span>";
+  }
+
+  function parseHash() {
+    var raw = (location.hash || "").replace(/^#\/?/, "");
+    if (!raw) raw = "work/board";
+    var parts = raw.split("/").filter(Boolean);
+    if (parts[0] === "overview") return { rail: "overview", tab: "", projectId: "" };
+    if (parts[0] === "work") {
+      if (parts[1] === "project" && parts[2]) return { rail: "work", tab: "", projectId: parts[2] };
+      var tab = parts[1] || "board";
+      if (WORK_SCREENS.indexOf(tab) === -1) tab = "board";
+      return { rail: "work", tab: tab, projectId: "" };
+    }
+    return { rail: "work", tab: "board", projectId: "" };
+  }
+
+  function hashForScreen(screen, projectId) {
+    if (screen === "overview") return "#/overview";
+    if (screen === "project" && projectId) return "#/work/project/" + projectId;
+    if (WORK_SCREENS.indexOf(screen) !== -1) return "#/work/" + screen;
+    return "#/work/board";
+  }
+
+  // Kulify rail: 16px icon in the button, label in data-tip (D56).
+  function wireRailIcons() {
+    $all(".rail-item[data-icon]").forEach(function (b) {
+      if (b.dataset.railIconWired) return;
+      b.dataset.railIconWired = "1";
+      var label = (b.textContent || "").trim();
+      if (label && !b.getAttribute("aria-label")) b.setAttribute("aria-label", label);
+      var tip = b.getAttribute("data-tip");
+      if (!tip && label) b.setAttribute("data-tip", label);
+      var name = b.getAttribute("data-icon");
+      b.innerHTML = icon(name);
+    });
+  }
+
+  function syncShellChrome(route) {
+    var tabs = $("#work-tabs");
+    if (tabs) tabs.hidden = route.rail !== "work";
+    $all(".rail-item[data-rail]").forEach(function (b) {
+      b.classList.toggle("rail-active", b.getAttribute("data-rail") === route.rail);
+    });
+    $all(".work-tab[data-tab]").forEach(function (a) {
+      var active = route.rail === "work" && !route.projectId && route.tab === a.getAttribute("data-tab");
+      a.classList.toggle("work-tab-active", active);
+    });
+    var badge = $("#tab-badge-tickets");
+    if (badge && S) {
+      var n = S.cards.filter(function (c) {
+        return c.kind === "ticket" && c.jiraStatus === "Backlog" && !c.pickedUp;
+      }).length;
+      if (n > 0) { badge.hidden = false; badge.textContent = String(n); }
+      else badge.hidden = true;
+    }
+    var vu = user(ui.viewer);
+    var ab = $("#account-btn");
+    if (ab && vu) ab.textContent = vu.initials;
+  }
+
+  function applyRoute(route) {
+    if (route.projectId) {
+      if (!project(route.projectId)) {
+        toast("That project isn’t in the mockup data.");
+        navigate(hashForScreen(ui.projectReturn || "board"));
+        return;
+      }
+      ui.projectId = route.projectId;
+      ui.screen = "project";
+    } else if (route.rail === "overview") {
+      ui.screen = "overview";
+      ui.projectId = "";
+    } else {
+      ui.screen = route.tab;
+      ui.projectId = "";
+    }
+    syncShellChrome(route);
+    render();
+  }
+
+  function navigate(hash) {
+    if (!hash) hash = "#/work/board";
+    if (hash.charAt(0) !== "#") hash = "#" + hash;
+    if (location.hash !== hash) location.hash = hash;
+    else applyRoute(parseHash());
+  }
+
+  function readThemePref() {
+    try {
+      return localStorage.getItem(THEME_KEY) || "system";
+    } catch (e) { return "system"; }
+  }
+
+  function writeThemePref(mode) {
+    try { localStorage.setItem(THEME_KEY, mode); } catch (e) { /* blocked */ }
+  }
+
+  function applyThemeMode(mode) {
+    var root = document.documentElement;
+    if (mode === "light" || mode === "dark") root.dataset.theme = mode;
+    else delete root.dataset.theme;
+    writeThemePref(mode);
+    $all(".theme-seg button").forEach(function (b) {
+      b.classList.toggle("active", b.getAttribute("data-theme-mode") === mode);
+    });
+  }
+
+  function isIsoDate(s) {
+    return /^\d{4}-\d{2}-\d{2}$/.test(s);
+  }
+
+  function dateControlHtml(opts) {
+    opts = opts || {};
+    var id = opts.id || "date-val";
+    var val = opts.value || "";
+    return '<div class="date-control" data-date-control>' +
+      (opts.label ? '<span class="text-12">' + esc(opts.label) + "</span>" : "") +
+      '<div class="date-control-row">' +
+      '<input type="text" id="' + esc(id) + '" name="' + esc(opts.name || "dateValue") + '" value="' + esc(val) + '" placeholder="YYYY-MM-DD" pattern="\\d{4}-\\d{2}-\\d{2}" inputmode="numeric" autocomplete="off">' +
+      "</div></div>";
+  }
+
+  function wireDateControl(root, onChange) {
+    if (!root) return;
+    $all("[data-date-control] input[type=\"text\"]", root).forEach(function (inp) {
+      inp.addEventListener("change", function () {
+        var v = inp.value.trim();
+        if (v && !isIsoDate(v)) {
+          toast("Use YYYY-MM-DD.", "warn");
+          inp.value = "";
+          return;
+        }
+        if (onChange) onChange(v, inp);
+      });
+    });
+  }
+
+  function closePanel() {
+    var root = $("#panel-root");
+    if (root) root.innerHTML = "";
+    ui.drawerCardId = "";
+  }
+
+  function openPanel(spec) {
+    closePanel();
+    var sub = spec.subtitle ? '<p class="hint">' + spec.subtitle + "</p>" : "";
+    $("#panel-root").innerHTML =
+      '<aside class="side-panel" role="dialog" aria-labelledby="panel-title">' +
+      '<header class="side-panel-header"><button type="button" class="btn btn-ghost btn-icon" id="panel-close" aria-label="Close">' + icon("x") + "</button>" +
+      "<div><h2 id=\"panel-title\">" + esc(spec.title) + "</h2>" + sub + "</div></header>" +
+      '<div class="side-panel-body" id="panel-body">' + (spec.body || "") + "</div>" +
+      (spec.footer ? '<footer class="side-panel-footer" id="panel-footer">' + spec.footer + "</footer>" : "") +
+      "</aside>";
+    $("#panel-close").addEventListener("click", closePanel);
+    if (spec.wire) spec.wire($("#panel-root"));
+    var focusEl = $("#panel-body input, #panel-body select, #panel-body textarea", $("#panel-root"));
+    if (focusEl) focusEl.focus();
+  }
+
+  function openPopoverAt(anchor, html, className) {
+    closePopover();
+    var pop = document.createElement("div");
+    pop.className = "popover" + (className ? " " + className : "");
+    pop.id = "popover";
+    pop.innerHTML = html;
+    document.body.appendChild(pop);
+    var r = anchor.getBoundingClientRect();
+    var top = window.scrollY + r.bottom + 6;
+    var left = window.scrollX + r.left;
+    var maxLeft = window.innerWidth - pop.offsetWidth - 8;
+    pop.style.top = top + "px";
+    pop.style.left = Math.max(8, Math.min(maxLeft, left)) + "px";
+    return pop;
+  }
+
+  function anchorForCard(c, hint) {
+    if (hint && hint.getBoundingClientRect) return hint;
+    var cardEl = document.querySelector('[data-card="' + c.id + '"]');
+    if (cardEl) return cardEl;
+    if (ui.drawerCardId === c.id) {
+      var st = $("#f-stage");
+      if (st) return st;
+      var panel = $("#panel-body");
+      if (panel) return panel;
+    }
+    var screen = $("#screen");
+    return screen || document.body;
+  }
+
+  // D59: pickers and waiting-on use popovers, not the confirm modal.
+  function openFormPopover(anchor, spec) {
+    var html = '<form class="popover-form">' +
+      "<strong>" + esc(spec.title) + "</strong>" +
+      (spec.body || "") +
+      '<div class="popover-actions">' +
+      '<button type="button" class="btn btn-ghost btn-sm popover-cancel">' + esc(spec.cancel || "Cancel") + "</button>" +
+      '<button type="submit" class="btn btn-primary btn-sm popover-ok">' + esc(spec.ok || "OK") + "</button>" +
+      "</div></form>";
+    openPopoverAt(anchor, html, spec.className);
+    var pop = $("#popover");
+    var form = $("form", pop);
+    var okBtn = $(".popover-ok", pop);
+    function check() { if (spec.validate) okBtn.disabled = !spec.validate(form); }
+    form.addEventListener("input", check);
+    form.addEventListener("change", check);
+    check();
+    $(".popover-cancel", pop).addEventListener("click", function () {
+      closePopover();
+      if (spec.onCancel) spec.onCancel();
+    });
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (spec.validate && !spec.validate(form)) return;
+      closePopover();
+      if (spec.onOk) spec.onOk(form);
+    });
+    return pop;
+  }
+
+  function wireTooltips() {
+    var tip = $("#tooltip");
+    if (!tip) return;
+    function show(el) {
+      var text = el.getAttribute("data-tip");
+      if (!text) return;
+      tip.textContent = text;
+      tip.hidden = false;
+      var r = el.getBoundingClientRect();
+      tip.style.top = (window.scrollY + r.bottom + 6) + "px";
+      tip.style.left = Math.max(8, Math.min(window.innerWidth - 200, window.scrollX + r.left)) + "px";
+    }
+    function hide() { tip.hidden = true; }
+    document.addEventListener("mouseover", function (e) {
+      var el = e.target.closest("[data-tip]");
+      if (el) show(el);
+      else hide();
+    });
+    document.addEventListener("focusin", function (e) {
+      var el = e.target.closest("[data-tip]");
+      if (el) show(el);
+    });
+    document.addEventListener("focusout", hide);
+  }
+
+  function deleteCardConfirmed(c) {
+    if (!c || c.kind !== "task") return;
+    var idx = S.cards.indexOf(c);
+    if (idx === -1) return;
+    var snap = JSON.parse(JSON.stringify(c));
+    var snapIdx = idx;
+    S.cards.splice(idx, 1);
+    var p = c.projectId && project(c.projectId);
+    if (p) {
+      p.changeLog = p.changeLog || [];
+      p.changeLog.unshift({
+        when: S.meta.today,
+        who: ui.viewer,
+        kind: "card-deleted",
+        text: userName(ui.viewer) + " deleted card " + c.title
+      });
+    }
+    closePanel();
+    render();
+    if (pendingDeleteUndo && pendingDeleteUndo.timer) clearTimeout(pendingDeleteUndo.timer);
+    pendingDeleteUndo = {
+      card: snap,
+      index: snapIdx,
+      timer: setTimeout(function () { pendingDeleteUndo = null; }, 5000)
+    };
+    toast("Card deleted.", "danger", {
+      label: "Undo",
+      onClick: function () {
+        if (!pendingDeleteUndo) return;
+        clearTimeout(pendingDeleteUndo.timer);
+        var u = pendingDeleteUndo;
+        pendingDeleteUndo = null;
+        S.cards.splice(Math.min(u.index, S.cards.length), 0, u.card);
+        render();
+        toast("Card restored.");
+      }
+    });
+  }
+
+  function confirmDeleteCard(c) {
+    openDialog({
+      title: "Delete this card?",
+      body: "<p>Remove <strong>" + esc(c.title) + "</strong> from the mockup? This is logged on the project.</p>",
+      ok: "Delete card",
+      cancel: "Cancel",
+      onOk: function () { deleteCardConfirmed(c); }
+    });
+  }
+
+  function deleteProjectConfirmed(p) {
+    if (!p || !p.notInPlanning) return;
+    var name = p.name;
+    var delEntry = { when: S.meta.today, who: ui.viewer, text: userName(ui.viewer) + " deleted project " + name };
+    S.meta.deletedProjectChanges = S.meta.deletedProjectChanges || [];
+    S.meta.deletedProjectChanges.unshift({ name: name, entry: delEntry });
+    logProject(p, { kind: "deleted", text: delEntry.text });
+    S.cards = S.cards.filter(function (c) { return !(c.kind === "task" && c.projectId === p.id); });
+    S.cards.forEach(function (c) {
+      if (c.kind === "ticket" && c.systemId) {
+        var sys = system(c.systemId);
+        if (sys && sys.projectId === p.id) c.systemId = null;
+      }
+    });
+  S.systems = (S.systems || []).filter(function (s) { return s.projectId !== p.id; });
+    S.projects = S.projects.filter(function (x) { return x.id !== p.id; });
+    ui.projectId = "";
+    ui.screen = ui.projectReturn || "board";
+    closePanel();
+    navigate(hashForScreen(ui.screen));
+    toast(name + " deleted.");
+  }
+
+  function confirmDeleteProject(p) {
+    openDialog({
+      title: "Delete project?",
+      body: '<p>Type the project name <strong>' + esc(p.name) + '</strong> to confirm.</p>' +
+        '<label class="field"><span>Project name</span><input type="text" name="confirmName" required></label>',
+      ok: "Delete project",
+      validate: function (f) { return f.confirmName.value.trim() === p.name; },
+      onOk: function () { deleteProjectConfirmed(p); }
+    });
+  }
+
 
   function toDay(iso) {
     // days since epoch, UTC, from "YYYY-MM-DD"
@@ -294,6 +681,16 @@
     return toDay(standupSinceIso());
   }
 
+  function effectiveStandupSinceIso() {
+    var o = (ui.standupSinceOverride || "").trim();
+    if (o && isIsoDate(o)) return o;
+    return standupSinceIso();
+  }
+
+  function effectiveStandupSinceDay() {
+    return toDay(effectiveStandupSinceIso());
+  }
+
   function openWorkForProject(projectId) {
     var tasks = S.cards.filter(function (c) {
       return c.kind === "task" && c.projectId === projectId && c.stage !== "Live";
@@ -347,6 +744,7 @@
     if (entry.kind === "pics") {
       return who + " changed PICs from " + entry.from + " to " + entry.to;
     }
+    if (entry.kind === "deleted") return entry.text || who + " deleted the project";
     return who + " updated the project";
   }
 
@@ -430,13 +828,18 @@
   }
 
   function projectChangesSinceStandup() {
-    var since = standupSinceIso();
-    var sinceDay = standupSinceDay();
+    var since = effectiveStandupSinceIso();
+    var sinceDay = toDay(since);
     var rows = [];
     S.projects.forEach(function (p) {
       (p.changeLog || []).forEach(function (e) {
         if (toDay(e.when) >= sinceDay) rows.push({ project: p, entry: e });
       });
+    });
+    (S.meta.deletedProjectChanges || []).forEach(function (d) {
+      if (toDay(d.entry.when) >= sinceDay) {
+        rows.push({ project: { name: d.name }, entry: d.entry });
+      }
     });
     rows.sort(function (a, b) {
       if (a.entry.when !== b.entry.when) return a.entry.when < b.entry.when ? 1 : -1;
@@ -476,19 +879,11 @@
   }
 
   function showProjectStageInfo(btn) {
-    closePopover();
-    var pop = document.createElement("div");
-    pop.className = "popover popover-wide";
-    pop.id = "popover";
     var body = "<p>" + esc(PROJECT_STAGE_NORM) + "</p><ul>" +
       PROJECT_STAGES.map(function (st) {
         return "<li><strong>" + esc(st) + "</strong> — " + esc(PROJECT_STAGE_INFO[st]) + "</li>";
       }).join("") + "</ul>";
-    pop.innerHTML = "<strong>Project stages (F02)</strong>" + body;
-    document.body.appendChild(pop);
-    var r = btn.getBoundingClientRect();
-    pop.style.top = (window.scrollY + r.bottom + 6) + "px";
-    pop.style.left = Math.max(8, Math.min(window.innerWidth - 380, window.scrollX + r.left - 160)) + "px";
+    openPopoverAt(btn, "<strong>Project stages (F02)</strong>" + body, "popover-wide");
   }
 
   function openProjectPicsDialog(p) {
@@ -498,17 +893,20 @@
         return '<label class="chk"><input type="checkbox" name="pic" value="' + esc(u.id) + '"' +
           (on ? " checked" : "") + "> " + esc(u.name) + "</label>";
       }).join("") + "</fieldset>";
-    openDialog({
+    openPanel({
       title: "PICs for " + p.name,
       body: body,
-      ok: "Save",
-      validate: function (form) {
-        return $all('input[name="pic"]:checked', form).length > 0;
-      },
-      onOk: function (form) {
-        var ids = $all('input[name="pic"]:checked', form).map(function (inp) { return inp.value; });
-        setProjectPics(p, ids);
-        render();
+      footer: '<button type="button" class="btn btn-ghost" id="panel-pics-cancel">Cancel</button>' +
+        '<button type="button" class="btn btn-primary" id="panel-pics-save">Save</button>',
+      wire: function () {
+        $("#panel-pics-cancel").addEventListener("click", closePanel);
+        $("#panel-pics-save").addEventListener("click", function () {
+          var ids = $all('#panel-root input[name="pic"]:checked').map(function (inp) { return inp.value; });
+          if (!ids.length) { toast("At least one PIC is required.", "warn"); return; }
+          setProjectPics(p, ids);
+          closePanel();
+          render();
+        });
       }
     });
   }
@@ -522,18 +920,22 @@
         return '<label class="chk"><input type="checkbox" name="pic" value="' + esc(u.id) + '"' +
           (on ? " checked" : "") + "> " + esc(u.name) + "</label>";
       }).join("") + "</fieldset>";
-    openDialog({
+    openPanel({
       title: "New project",
       body: body,
-      ok: "Create",
-      validate: function (form) {
-        return !!(form.name && form.name.value.trim()) &&
-          $all('input[name="pic"]:checked', form).length > 0;
-      },
-      onOk: function (form) {
-        var pics = $all('input[name="pic"]:checked', form).map(function (inp) { return inp.value; });
-        createProject(form.name.value.trim(), pics);
-        render();
+      footer: '<button type="button" class="btn btn-ghost" id="panel-proj-cancel">Cancel</button>' +
+        '<button type="button" class="btn btn-primary" id="panel-proj-create">Create</button>',
+      wire: function () {
+        $("#panel-proj-cancel").addEventListener("click", closePanel);
+        $("#panel-proj-create").addEventListener("click", function () {
+          var nameInp = $("#panel-root input[name=\"name\"]");
+          var name = nameInp && nameInp.value.trim();
+          var pics = $all('#panel-root input[name="pic"]:checked').map(function (inp) { return inp.value; });
+          if (!name || !pics.length) return;
+          createProject(name, pics);
+          closePanel();
+          render();
+        });
       }
     });
   }
@@ -552,36 +954,38 @@
         '" placeholder="Optional"></label></div>';
     }).join("");
     body = '<p class="hint">You can complete with items unticked (D15). Owner accepted wording: to confirm at the retro.</p>' + body;
-    openDialog({
+    openPanel({
       title: "Done checklist — " + p.name,
       body: body,
-      ok: "Complete anyway",
-      cancel: "Cancel",
-      onCancel: function () {},
-      validate: function () { return true; },
-      onOk: function (form) {
-        var items = tpl.map(function (item) {
-          var chk = $("input[name=\"chk-" + item.id + "\"]", form);
-          var checked = item.auto || (chk && chk.checked);
-          var detailInp = $("input[name=\"detail-" + item.id + "\"]", form);
-          var detail = detailInp ? detailInp.value.trim() : "";
-          return {
-            id: item.id,
-            label: item.label.replace(/<[^>]+>/g, ""),
-            checked: checked,
-            who: checked && !item.auto ? ui.viewer : (item.auto ? ui.viewer : ""),
-            when: checked ? S.meta.today : "",
-            detail: detail
+      footer: '<button type="button" class="btn btn-ghost" id="panel-done-cancel">Cancel</button>' +
+        '<button type="button" class="btn btn-primary" id="panel-done-ok">Complete anyway</button>',
+      wire: function () {
+        $("#panel-done-cancel").addEventListener("click", closePanel);
+        $("#panel-done-ok").addEventListener("click", function () {
+          var root = $("#panel-root");
+          var items = tpl.map(function (item) {
+            var chk = $("input[name=\"chk-" + item.id + "\"]", root);
+            var checked = item.auto || (chk && chk.checked);
+            var detailInp = $("input[name=\"detail-" + item.id + "\"]", root);
+            var detail = detailInp ? detailInp.value.trim() : "";
+            return {
+              id: item.id,
+              label: item.label.replace(/<[^>]+>/g, ""),
+              checked: checked,
+              who: checked && !item.auto ? ui.viewer : (item.auto ? ui.viewer : ""),
+              when: checked ? S.meta.today : "",
+              detail: detail
+            };
+          });
+          p.doneChecklist = {
+            completedAt: S.meta.today,
+            completedBy: ui.viewer,
+            items: items
           };
+          setProjectStage(p, "Completed", { fromChecklist: true });
+          closePanel();
+          render();
         });
-        p.doneChecklist = {
-          completedAt: S.meta.today,
-          completedBy: ui.viewer,
-          items: items
-        };
-        setProjectStage(p, "Completed", { fromChecklist: true });
-        render();
-        if (ui.screen === "project" && ui.projectId === p.id) render();
       }
     });
   }
@@ -681,7 +1085,7 @@
 
   // Span, not a button: the card face is already a <button> (F09 ticket key).
   function jiraKeyControl(key) {
-    return '<span class="key" data-jira-key="' + esc(key) + '" title="Open in Jira">' + esc(key) + "</span>";
+    return '<span class="key" data-jira-key="' + esc(key) + '" data-tip="Open in Jira">' + esc(key) + "</span>";
   }
 
   function addCardDateLinksFields() {
@@ -690,7 +1094,7 @@
     }).join("");
     return '<fieldset class="field"><legend>Date (optional)</legend>' +
       '<label class="field"><span>Type</span><select name="dateType">' + typeOpts + "</select></label>" +
-      '<label class="field"><span>Date</span><input type="date" name="dateValue"></label></fieldset>' +
+      dateControlHtml({ name: "dateValue", label: "Date" }) + "</fieldset>" +
       '<fieldset class="field"><legend>Links (optional)</legend>' +
       '<ul id="add-links-list" class="links"></ul>' +
       '<input type="text" name="newLink" placeholder="URL or label">' +
@@ -726,12 +1130,22 @@
     });
   }
 
-  function toast(msg, kind) {
+  function toast(msg, kind, undoOpts) {
     var t = document.createElement("div");
     t.className = "toast" + (kind ? " " + kind : "");
-    t.textContent = msg;
+    var iconName = kind === "warn" ? "alert" : kind === "danger" || kind === "no" ? "alert" : kind === "success" ? "check" : "info";
+    var html = icon(iconName) + '<span class="toast-inner">' + esc(msg) + "</span>";
+    if (undoOpts && undoOpts.onClick) {
+      t.setAttribute("role", "alert");
+      html += '<button type="button" class="btn btn-ghost btn-sm toast-undo" aria-label="' + esc(undoOpts.label || "Undo") + '">' +
+        icon("undo") + " " + esc(undoOpts.label || "Undo") + "</button>";
+    }
+    t.innerHTML = html;
+    var undoBtn = $(".toast-undo", t);
+    if (undoBtn) undoBtn.addEventListener("click", function () { t.remove(); undoOpts.onClick(); });
     $("#toasts").appendChild(t);
-    setTimeout(function () { t.remove(); }, 4200);
+    var ms = undoOpts ? 5000 : 4200;
+    setTimeout(function () { if (t.parentNode) t.remove(); }, ms);
   }
 
   // ---------- Dialog helper ----------
@@ -768,6 +1182,7 @@
       okArmed = false;
       if (dlg.returnValue === "ok") spec.onOk && spec.onOk(form);
       else spec.onCancel && spec.onCancel();
+      dlg.innerHTML = "";
     };
     dlg.returnValue = "";
     dlg.showModal();
@@ -790,14 +1205,14 @@
     log(c, userName(ui.viewer) + " picked up the ticket");
   }
 
-  // Ask "waiting on" when a card moves into a Pending stage (F09)
-  function askWaiting(c, stage, done) {
+  // Ask "waiting on" when a card moves into a Pending stage (F09, D59 popover)
+  function askWaiting(c, stage, done, anchor) {
     var cur = c.waitingOn || {};
     var opts = WAIT_CATS.map(function (cat) {
       return '<label><input type="radio" name="cat" value="' + esc(cat) + '"' +
         (cur.cat === cat ? " checked" : "") + " required> " + esc(cat) + "</label>";
     }).join("");
-    openDialog({
+    openFormPopover(anchorForCard(c, anchor), {
       title: "Who is “" + c.title + "” waiting on?",
       body:
         '<p class="hint">Moving it to ' + esc(stage) + ".</p>" +
@@ -850,7 +1265,7 @@
   }
 
   // Change a card's stage, asking what the notes say to ask. cb(true) when it moved.
-  function moveStage(c, stage, cb) {
+  function moveStage(c, stage, cb, anchor) {
     cb = cb || function () {};
     if (stage === c.stage) { cb(false); return; }
     if (c.kind === "ticket" && stage === "Live") {
@@ -870,7 +1285,7 @@
       return;
     }
     if (isPending(stage)) {
-      askWaiting(c, stage, function (w) { setStage(c, stage, w); afterMove(c); cb(true); });
+      askWaiting(c, stage, function (w) { setStage(c, stage, w); afterMove(c); cb(true); }, anchor);
       return;
     }
     setStage(c, stage);
@@ -910,26 +1325,26 @@
     if (rule.tick) {
       c.urgent = true;
       log(c, userName(ui.viewer) + " ticked Urgent");
-      if (stage !== c.stage) moveStage(c, stage); else render();
+      if (stage !== c.stage) moveStage(c, stage, undefined, cell); else render();
       return;
     }
     if (rule.untick) {
       var finish = function () {
         c.urgent = false;
         log(c, userName(ui.viewer) + " unticked Urgent");
-        if (stage !== c.stage) moveStage(c, stage); else render();
+        if (stage !== c.stage) moveStage(c, stage, undefined, cell); else render();
       };
       if (rule.pick) {
-        pickProject(c, rule.pick, finish);
+        pickProject(c, rule.pick, finish, cell);
       } else finish();
       return;
     }
-    moveStage(c, stage);
+    moveStage(c, stage, undefined, cell);
   }
 
-  function handleMyWorkDrop(c, targetStage) {
+  function handleMyWorkDrop(c, targetStage, cell) {
     if (targetStage === c.stage) return;
-    moveStage(c, targetStage);
+    moveStage(c, targetStage, undefined, cell);
   }
 
   function canReorderTodoCard(c, opts) {
@@ -983,20 +1398,20 @@
         e.preventDefault();
         cell.classList.remove("drop-ok", "drop-no");
         var c = card(ui.dragId || e.dataTransfer.getData("text/plain"));
-        if (c) handleMyWorkDrop(c, cell.dataset.stage);
+        if (c) handleMyWorkDrop(c, cell.dataset.stage, cell);
       });
     });
   }
 
-  // Project picker for an urgent task with no project (D26, D36)
-  function pickProject(c, preselect, done) {
+  // Project picker for an urgent task with no project (D26, D36, D59 popover)
+  function pickProject(c, preselect, done, anchor) {
     var opts = S.projects.filter(function (p) {
       return pickerProject(p) && (p.area === "build" || p.area === "maintenance");
     })
       .map(function (p) {
         return '<option value="' + esc(p.id) + '"' + (p.id === preselect ? " selected" : "") + ">" + esc(p.name) + "</option>";
       }).join("");
-    openDialog({
+    openFormPopover(anchorForCard(c, anchor), {
       title: "Which project is “" + c.title + "” for?",
       body: '<p class="hint">It leaves Urgent and goes to that project’s row.</p>' +
         '<label class="field"><span>Project</span><select name="proj" required>' +
@@ -1123,7 +1538,7 @@
     titleLine += "</div>";
     var ctx = it.context ? '<span class="strip-context">' + esc(it.context) + "</span>" : "";
     return '<li class="strip-row">' +
-      '<span class="strip-initials" title="Owner">' + esc(it.initials) + "</span>" +
+      '<span class="strip-initials" data-tip="Owner">' + esc(it.initials) + "</span>" +
       '<div class="strip-body">' + titleLine +
       '<div class="strip-detail"><span class="strip-icon ' + icon + '" aria-hidden="true"></span>' +
       '<span class="strip-problem ' + sevCls + '">' + esc(it.problem) + "</span> " + ctx + "</div></div>" +
@@ -1222,7 +1637,7 @@
     var chips = (p.pics || []).map(function (id) {
       var u = user(id);
       if (!u) return "";
-      return '<span title="' + esc(u.name) + '">' + esc(u.initials) + "</span>";
+      return '<span data-tip="' + esc(u.name) + '">' + esc(u.initials) + "</span>";
     }).join("");
     return chips ? '<span class="who rowhead-who">' + chips + "</span>" : "";
   }
@@ -1231,7 +1646,7 @@
     if (!goLiveIsUpcoming(p)) return "";
     var label = goLiveChipLabel(p.planning);
     if (!label) return "";
-    return '<span class="go-live-chip" title="Planning go-live">' + esc(label) + "</span>";
+    return '<span class="go-live-chip" data-tip="Planning go-live">' + esc(label) + "</span>";
   }
 
   function rowheadBandHTML(innerLine, extraCls) {
@@ -1404,11 +1819,11 @@
     if (!attList && !ui.attentionCollapsed) attList = '<li class="empty">Nothing needs attention right now.</li>';
     var attMore = !ui.attentionExpanded && attention.length > ATTENTION_STRIP_LIMIT
       ? '<button type="button" class="strip-more" data-attention-expand>Show all (' + attention.length + ")</button>" : "";
-    var attChevron = ui.attentionCollapsed ? "▸" : "▾";
+    var attChevron = ui.attentionCollapsed ? icon("chevron-right") : icon("chevron-down");
     var comingList = ui.comingUpCollapsed ? "" : comingUpListHTML(coming, ui.comingUpExpanded);
     var comingMore = !ui.comingUpExpanded && coming.length > COMING_UP_STRIP_LIMIT
       ? '<button type="button" class="strip-more" data-coming-expand>Show all (' + coming.length + ")</button>" : "";
-    var comingChevron = ui.comingUpCollapsed ? "▸" : "▾";
+    var comingChevron = ui.comingUpCollapsed ? icon("chevron-right") : icon("chevron-down");
   return '<div class="board-strips">' +
       '<section class="board-strip needs-attention" aria-label="Needs attention">' +
       '<header class="strip-head"><button type="button" class="strip-toggle" data-strip-collapse="attention" aria-expanded="' +
@@ -1438,12 +1853,7 @@
   }
 
   function showProjectMenu(btn, p) {
-    closePopover();
-    var pop = document.createElement("div");
-    pop.className = "popover project-menu";
-    pop.id = "popover";
-    pop.innerHTML = "<strong>Project menu (F16)</strong>" + projectMenuHTML(p);
-    document.body.appendChild(pop);
+    var pop = openPopoverAt(btn, "<strong>Project menu (F16)</strong>" + projectMenuHTML(p), "project-menu");
     wireProjectControls(pop);
     $all("[data-open-project-menu]", pop).forEach(function (b) {
       b.addEventListener("click", function (e) {
@@ -1452,9 +1862,6 @@
         openProject(b.getAttribute("data-open-project-menu"), "board");
       });
     });
-    var r = btn.getBoundingClientRect();
-    pop.style.top = (window.scrollY + r.bottom + 6) + "px";
-    pop.style.left = Math.max(8, Math.min(window.innerWidth - 320, window.scrollX + r.left - 120)) + "px";
   }
 
   function cardHTML(c, opts) {
@@ -1493,13 +1900,13 @@
       : c.kind === "ticket" ? '<span class="badge ticket">Ticket</span>'
       : p && p.area === "maintenance" ? '<span class="badge maint">Maintenance</span>' : "";
     var ageLabel = age + "d in stage";
-    parts.push('<div class="row"><span class="age" title="Days in this stage">' +
+    parts.push('<div class="row"><span class="age" data-tip="Days in this stage">' +
       ageLabel + "</span>" + badge + "</div>");
     var who = c.owner
-      ? '<span title="' + esc(userName(c.owner)) + '">' + esc(user(c.owner).initials) + "</span>"
-      : '<span class="unassigned" title="No Jira assignee yet">Unassigned</span>';
+      ? '<span data-tip="' + esc(userName(c.owner)) + '">' + esc(user(c.owner).initials) + "</span>"
+      : '<span class="unassigned" data-tip="No Jira assignee yet">Unassigned</span>';
     (c.helpers || []).forEach(function (h) {
-      who += '<span title="Helper: ' + esc(userName(h)) + '">+' + esc(user(h).initials) + "</span>";
+      who += '<span data-tip="Helper: ' + esc(userName(h)) + '">+' + esc(user(h).initials) + "</span>";
     });
     parts.push('<div class="who">' + who + "</div>");
     var extraCls = opts.helperCard ? " helper" : "";
@@ -1568,7 +1975,7 @@
     var urgent = cards.filter(function (c) { return rowOf(c) === "urgent"; });
     html.push('<div class="area"><span class="stick">Urgent <small>Any dev can flag work urgent, following the team’s urgent policy. ' +
       "Every flag is logged. Doesn’t count toward the limit.</small>" +
-      '<span class="tbc" title="D44: Daniell still to confirm. The urgent policy is agreed at the 17 Dec retro.">Any dev flags urgent: to confirm</span></span></div>');
+      '<span class="tbc" data-tip="D44: Daniell still to confirm. The urgent policy is agreed at the 17 Dec retro.">Any dev flags urgent: to confirm</span></span></div>');
     html.push('<div class="board-row">' + rowheadBandHTML(
       '<div class="name urgent-name">Urgent</div><span class="rowhead-meta">' +
       urgent.length + (urgent.length === 1 ? " card" : " cards") + "</span>",
@@ -1587,7 +1994,7 @@
         var n = wipCount(u.id);
         html.push('<div class="board-row">' + rowheadBandHTML(
           '<div class="name">' + esc(u.name) +
-          '<span class="counter ' + counterClass(n) + '" title="Working on, against the soft limit">' + n + "/" + S.settings.wipLimit + "</span></div>" +
+          '<span class="counter ' + counterClass(n) + '" data-tip="Working on, against the soft limit">' + n + "/" + S.settings.wipLimit + "</span></div>" +
           '<span class="rowhead-meta">' + mine.length + (mine.length === 1 ? " card" : " cards") + "</span>"
         ) + cellsHTML(key, mine, {}) + "</div>");
       });
@@ -1603,7 +2010,7 @@
 
     // Maintenance area
     html.push('<div class="area"><span class="stick">Maintenance <small>Live systems that still get regular updates.</small>' +
-      '<span class="tbc" title="F03 open question">Whether Working on here counts toward the limit: to confirm</span></span></div>');
+      '<span class="tbc" data-tip="F03 open question">Whether Working on here counts toward the limit: to confirm</span></span></div>');
     maintenanceProjectsForBoard().forEach(function (p) {
       var key = "p:" + p.id;
       var mine = cards.filter(function (c) { return rowOf(c) === key; });
@@ -1631,7 +2038,7 @@
     var nameCell = opts.link === false ? esc(p.name) : projectOpenBtn(p);
     var meta = rowheadMetaText(rowCards, p.area);
     var line = '<button type="button" class="row-collapse" data-row-collapse="' + esc(key) + '" aria-expanded="' + !collapsed +
-      '" title="Collapse row">' + (collapsed ? "▸" : "▾") + "</button>" +
+      '" data-tip="Collapse row">' + (collapsed ? icon("chevron-right") : icon("chevron-down")) + "</button>" +
       '<div class="name">' + nameCell + flags + "</div>" +
       projectPicChipsHTML(p) +
       '<span class="rowhead-stage">' + esc(p.stage) + "</span>" +
@@ -1645,9 +2052,13 @@
     var devOpts = '<option value="">All devs</option>' + people().map(function (u) {
       return '<option value="' + esc(u.id) + '"' + (ui.devFilter === u.id ? " selected" : "") + ">" + esc(u.name) + "</option>";
     }).join("");
+    setHeader("Work", WORK_TAB_DESC.board,
+      '<button type="button" class="btn btn-ghost simulate-jira-sync" data-tip="Mockup only: cycles sample Jira status changes on demo tickets (F04).">Simulate Jira sync</button>' +
+      '<button type="button" class="btn btn-ghost" id="reset">Reset the mockup</button>');
+  wireResetButton();
     $("#screen").innerHTML =
-      '<div class="toolbar"><h1>Team board</h1>' +
-      '<div class="seg" role="group" aria-label="Group rows">' +
+      '<div class="toolbar">' +
+      '<div class="segmented" role="group" aria-label="Group rows">' +
       '<button type="button" data-group="project" aria-pressed="' + !ui.byPerson + '">By project</button>' +
       '<button type="button" data-group="person" aria-pressed="' + ui.byPerson + '">By person</button></div>' +
       '<label>Dev <select id="dev-filter">' + devOpts + "</select></label>" +
@@ -1657,7 +2068,6 @@
       '<option value="goLive"' + (ui.buildRowSort === "goLive" ? " selected" : "") + ">Soonest go-live</option>" +
       '<option value="pic"' + (ui.buildRowSort === "pic" ? " selected" : "") + ">PIC</option></select></label>" +
       '<button type="button" class="btn btn-ghost" id="new-project">New project</button>' +
-      '<button type="button" class="btn btn-ghost simulate-jira-sync" id="simulate-jira-sync" title="Mockup only: cycles sample Jira status changes on demo tickets (F04).">Simulate Jira sync</button>' +
       '<span class="note">Stuck after ' + S.settings.stuckDays + ' days in a stage <span class="tbc">7 days: to confirm</span></span>' +
       "</div>" +
       '<div class="board-wrap">' + boardStripsHTML() + boardHTML() + "</div>";
@@ -1769,8 +2179,7 @@
         if (act === "card") openCard(btn.getAttribute("data-card-id"));
         else if (act === "my-work") {
           ui.myWorkDev = btn.getAttribute("data-user-id");
-          ui.screen = "my-work";
-          render();
+          navigate("#/work/my-work");
         } else if (act === "check-sheet") {
           toast(btn.getAttribute("data-toast") || "Check this project in the Planning sheet.", "warn");
         }
@@ -1786,20 +2195,10 @@
   }
 
   function showInfo(btn) {
-    closePopover();
     var st = btn.dataset.info;
-    var pop = document.createElement("div");
-    pop.className = "popover";
-    pop.id = "popover";
-    pop.innerHTML = "<strong>" + esc(st) + "</strong><p>" + esc(STAGE_INFO[st]) + "</p>";
-    document.body.appendChild(pop);
-    var r = btn.getBoundingClientRect();
-    pop.style.top = (window.scrollY + r.bottom + 6) + "px";
-    pop.style.left = Math.max(8, Math.min(window.innerWidth - 316, window.scrollX + r.left - 140)) + "px";
+    openPopoverAt(btn, "<strong>" + esc(st) + "</strong><p>" + esc(STAGE_INFO[st]) + "</p>");
   }
   function closePopover() { var p = $("#popover"); if (p) p.remove(); }
-  document.addEventListener("click", closePopover);
-  document.addEventListener("keydown", function (e) { if (e.key === "Escape") { closePopover(); closeDrawer(); } });
 
   // Add a card (F01, F09, D26)
   function addCard(rowKey) {
@@ -1821,36 +2220,40 @@
         ". You can change it on the card.</p>";
     }
     body += addCardDateLinksFields();
-    openDialog({
+    openPanel({
       title: urgent ? "New urgent card" : "New card for " + p.name,
-      body: body,
-      ok: "Add card",
-      wireForm: wireAddCardLinks,
-      validate: function (f) {
-        return f.title.value.trim() && (!urgent || f.owner.value) && datePairValid(f);
-      },
-      onOk: function (f) {
-        var c = {
-          id: "new-" + Date.now(),
-          kind: "task",
-          title: f.title.value.trim(),
-          projectId: urgent ? (f.proj.value || null) : p.id,
-          urgent: urgent,
-          stage: "To do",
-          owner: urgent ? f.owner.value : defOwner,
-          helpers: [],
-          date: readOptionalDate(f),
-          waitingOn: null,
-          enteredStage: S.meta.today,
-          unplanned: urgent,
-          order: 999,
-          notes: "",
-          links: collectDialogLinks(f),
-          activity: []
-        };
-        log(c, userName(ui.viewer) + " added it");
-        S.cards.push(c);
-        render();
+      body: '<form id="add-card-form">' + body + "</form>",
+      footer: '<button type="button" class="btn btn-ghost" id="panel-add-cancel">Cancel</button>' +
+        '<button type="button" class="btn btn-primary" id="panel-add-save">Add card</button>',
+      wire: function () {
+        var form = $("#add-card-form");
+        wireAddCardLinks(form);
+        $("#panel-add-cancel").addEventListener("click", closePanel);
+        $("#panel-add-save").addEventListener("click", function () {
+          if (!form.title.value.trim() || (urgent && !form.owner.value) || !datePairValid(form)) return;
+          var c = {
+            id: "new-" + Date.now(),
+            kind: "task",
+            title: form.title.value.trim(),
+            projectId: urgent ? (form.proj.value || null) : p.id,
+            urgent: urgent,
+            stage: "To do",
+            owner: urgent ? form.owner.value : defOwner,
+            helpers: [],
+            date: readOptionalDate(form),
+            waitingOn: null,
+            enteredStage: S.meta.today,
+            unplanned: urgent,
+            order: 999,
+            notes: "",
+            links: collectDialogLinks(form),
+            activity: []
+          };
+          log(c, userName(ui.viewer) + " added it");
+          S.cards.push(c);
+          closePanel();
+          render();
+        });
       }
     });
   }
@@ -1917,7 +2320,7 @@
       dateField =
         '<fieldset class="field"><legend>Date (optional)</legend>' +
         '<label class="field"><span>Type</span><select id="f-date-type">' + dateTypeOpts + "</select></label>" +
-        '<label class="field"><span>Date</span><input type="date" id="f-date-value" value="' + esc(dateVal) + '"></label>' +
+        dateControlHtml({ id: "f-date-value", value: dateVal, label: "Date" }) +
         '<button type="button" class="btn btn-ghost" id="f-date-clear">Clear date</button></fieldset>';
     }
 
@@ -1937,14 +2340,8 @@
         '<button type="button" class="btn btn-ghost" id="f-link-add">Add link</button></fieldset>';
     }
 
-    var html =
-      '<div class="scrim" id="scrim"></div>' +
-      '<aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="d-title">' +
-      '<header><button type="button" class="close" id="d-close">Close</button>' +
-      '<h2 id="d-title">' + esc(c.title) + "</h2>" +
-      '<div class="hint">' + (c.jiraKey ? jiraKeyControl(c.jiraKey) + " " : "") +
-      esc(c.kind === "ticket" ? "Ticket" : "Task") + "</div></header>" +
-      '<div class="body">' +
+    var panelBody =
+      (c.jiraKey ? '<p class="hint">' + jiraKeyControl(c.jiraKey) + "</p>" : "") +
       projField +
       jiraStatusField +
       '<label class="field"><span>Stage</span><select id="f-stage">' + stageOpts + "</select></label>" +
@@ -1962,13 +2359,19 @@
         (c.jira.comments || []).map(function (m) { return '<p class="hint">' + esc(m) + "</p>"; }).join("") + "</div></div>" : "") +
       '<div class="field"><span>Activity</span><ul class="activity">' + (c.activity || []).map(function (a) {
         return "<li><time>" + esc(fmt(a.when)) + "</time>" + esc(a.text) + "</li>";
-      }).join("") + "</ul></div>" +
-      "</div></aside>";
-    $("#drawer-root").innerHTML = html;
-    $("#d-close").focus();
-
-    $("#d-close").addEventListener("click", closeDrawer);
-    $("#scrim").addEventListener("click", closeDrawer);
+      }).join("") + "</ul></div>";
+    var panelFooter = c.kind === "task"
+      ? '<button type="button" class="btn btn-ghost" id="panel-delete">' + icon("trash") + " Delete card</button>"
+      : "";
+    openPanel({
+      title: c.title,
+      subtitle: c.kind === "ticket" ? "Ticket" : "Task",
+      body: panelBody,
+      footer: panelFooter,
+      wire: function () {}
+    });
+    var delBtn = $("#panel-delete");
+    if (delBtn) delBtn.addEventListener("click", function () { confirmDeleteCard(c); });
     $("#f-notes").addEventListener("change", function (e) { c.notes = e.target.value; });
     $("#f-unplanned").addEventListener("change", function (e) { c.unplanned = e.target.checked; });
 
@@ -2036,7 +2439,7 @@
       var target = sel.value;
       if (target === c.stage) return;
       sel.value = c.stage;
-      moveStage(c, target, function () { openCard(c.id); });
+      moveStage(c, target, function () { openCard(c.id); }, sel);
     });
 
     var fp = $("#f-project");
@@ -2096,7 +2499,7 @@
         c.urgent = false;
         log(c, userName(ui.viewer) + " unticked Urgent");
         toast(c.jiraKey + " is back in the Tickets queue only.");
-        closeDrawer(); render();
+        closePanel(); render();
         return;
       }
       if (!c.projectId) {
@@ -2105,18 +2508,13 @@
           c.urgent = false;
           log(c, userName(ui.viewer) + " unticked Urgent");
           render(); openCard(c.id);
-        });
+        }, e.target);
         return;
       }
       c.urgent = false;
       log(c, userName(ui.viewer) + " unticked Urgent");
       render(); openCard(c.id);
     });
-  }
-
-  function closeDrawer() {
-    $("#drawer-root").innerHTML = "";
-    ui.drawerCardId = "";
   }
 
   // ---------- Timeline (F14) ----------
@@ -2201,7 +2599,7 @@
     var html = "";
     if (showId && user(showId)) {
       var u = user(showId);
-      html += '<span class="tl-pic-avatar" title="' + esc(u.name) + '">' + esc(u.initials) + "</span>";
+      html += '<span class="tl-pic-avatar" data-tip="' + esc(u.name) + '">' + esc(u.initials) + "</span>";
     }
     var others = pics.filter(function (id) { return id !== showId; });
     if (others.length) {
@@ -2217,7 +2615,7 @@
 
   function tlGroupHeaderHTML(grp) {
     var collapsed = !!ui.collapsedTlGroups[grp.groupKey];
-    var chevron = collapsed ? "▸" : "▾";
+    var chevron = collapsed ? icon("chevron-right") : icon("chevron-down");
     if (grp.groupKind === "quarter") {
       var n = grp.projects.length;
       return '<div class="tl-group tl-group-header"><button type="button" class="tl-group-collapse" data-tl-group-collapse="' +
@@ -2228,7 +2626,7 @@
     if (grp.groupKind === "pic") {
       var picId = grp.picId;
       var avatar = picId && user(picId)
-        ? '<span class="tl-pic-avatar tl-group-avatar" title="' + esc(userName(picId)) + '">' + esc(user(picId).initials) + "</span> "
+        ? '<span class="tl-pic-avatar tl-group-avatar" data-tip="' + esc(userName(picId)) + '">' + esc(user(picId).initials) + "</span> "
         : "";
       var n2 = grp.projects.length;
       var myWork = picId
@@ -2249,7 +2647,7 @@
       var left = x(s.from.date), w = Math.max(6, x(s.to.date) - left);
       var cls = "seg-bar " + s.cls + (s.from.approx ? " approx-start" : "") + (s.to.approx && s.cls !== "live" ? " approx-end" : "");
       var tip = s.label + ": " + (s.from.raw || fmt(s.from.date, true)) + (s.cls === "live" ? "" : " to " + (s.to.raw || fmt(s.to.date, true)));
-      return '<div class="' + cls + '" style="left:' + left + "px;width:" + w + 'px" title="' + esc(tip) + '">' + (w > 60 ? esc(s.label) : "") + "</div>";
+      return '<div class="' + cls + '" style="left:' + left + "px;width:" + w + 'px" data-tip="' + esc(tip) + '">' + (w > 60 ? esc(s.label) : "") + "</div>";
     }).join("");
     var endX = segs.length ? x(segs[segs.length - 1].cls === "live" ? segs[segs.length - 1].from.date : segs[segs.length - 1].to.date) : 0;
     var tags = "";
@@ -2262,14 +2660,14 @@
       var gx = x(pl.goLive.date);
       var glTip = goLiveMarkerLabel(pl);
       var gDay = toDay(pl.goLive.date);
-      goMarker = '<div class="tl-go-live-marker" data-tl-golive-day="' + gDay + '" style="left:' + gx + 'px" title="' +
+      goMarker = '<div class="tl-go-live-marker" data-tl-golive-day="' + gDay + '" style="left:' + gx + 'px" data-tip="' +
         esc(glTip) + '"><span>' + esc(glTip) + "</span></div>";
     }
     var extent = projectRowExtent(pl);
     var minDay = extent ? extent.min : "";
     var maxDay = extent ? extent.max : "";
     var checkMeta = checks.length
-      ? ' <span class="tbc tl-check-date" title="' + esc(checks.join(". ")) + '">Check date</span>' : "";
+      ? ' <span class="tbc tl-check-date" data-tip="' + esc(checks.join(". ")) + '">Check date</span>' : "";
     var picCtx = ui.tlGroupBy === "pic" ? contextPicId : null;
     var meta = timelineRowPicHTML(p, picCtx) + " " + timelineStageBadgeHTML(p) + checkMeta;
     var nameRow = '<div class="tl-name" data-tl-project-id="' + esc(p.id) + '" data-tl-min-day="' + minDay +
@@ -2511,10 +2909,12 @@
     var picOpts = '<option value="">All PICs</option>' + people()
       .map(function (u) { return '<option value="' + esc(u.id) + '"' + (ui.tlPic === u.id ? " selected" : "") + ">" + esc(u.name) + "</option>"; }).join("");
 
+    setHeader("Work", WORK_TAB_DESC.timeline, '<button type="button" class="btn btn-ghost" id="reset">Reset the mockup</button>');
+    wireResetButton();
     $("#screen").innerHTML =
-      '<div class="toolbar"><h1>Timeline</h1>' +
+      '<div class="toolbar">' +
       '<span class="toolbar-label">Group by</span>' +
-      '<div class="seg" role="group" aria-label="Group by">' +
+      '<div class="segmented" role="group" aria-label="Group by">' +
       '<button type="button" data-tl-group-by="quarter" aria-pressed="' + (ui.tlGroupBy === "quarter") + '">Quarter</button>' +
       '<button type="button" data-tl-group-by="pic" aria-pressed="' + (ui.tlGroupBy === "pic") + '">PIC</button>' +
       '<button type="button" data-tl-group-by="none" aria-pressed="' + (ui.tlGroupBy === "none") + '">None</button></div>' +
@@ -2549,8 +2949,7 @@
     $all("[data-tl-my-work]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         ui.myWorkDev = btn.getAttribute("data-tl-my-work");
-        ui.screen = "my-work";
-        render();
+        navigate("#/work/my-work");
       });
     });
 
@@ -2558,6 +2957,9 @@
     var wrap = $(".tl-wrap");
     wrap.scrollLeft = Math.max(0, x(S.meta.today) - 200);
     wireTimeline(range.start);
+    requestAnimationFrame(function () {
+      requestAnimationFrame(scheduleTimelineViewport);
+    });
   }
 
   function firstDay(pl) {
@@ -2618,7 +3020,7 @@
     }
     applyJiraStatus(c, step.jiraStatus, step.label);
     ui.jiraSyncStep++;
-    if (ui.drawerCardId === c.id) closeDrawer();
+    if (ui.drawerCardId === c.id) closePanel();
     toast(step.label);
     render();
   }
@@ -2637,40 +3039,68 @@
   }
 
   function renderTickets() {
+    setHeader("Work", WORK_TAB_DESC.tickets,
+      '<button type="button" class="btn btn-ghost simulate-jira-sync" data-tip="Mockup only: cycles sample Jira status changes on demo tickets (F04).">Simulate Jira sync</button>' +
+      '<button type="button" class="btn btn-ghost" id="reset">Reset the mockup</button>');
+    wireResetButton();
     var tickets = S.cards.filter(function (c) { return c.kind === "ticket"; });
     var buckets = { new: [], waiting: [], picked: [], closed: [], unlinked: [] };
     tickets.forEach(function (c) {
       var s = ticketQueueSection(c);
       if (s && buckets[s]) buckets[s].push(c);
     });
-
-    function ticketList(items) {
-      if (!items.length) return '<p class="hint">None in the sample data.</p>';
-      return '<ul class="tq-ticket-list">' + items.map(function (c) {
-        var key = c.jiraKey ? ' <span class="key" data-jira-key="' + esc(c.jiraKey) + '">' + esc(c.jiraKey) + "</span>" : "";
-        var urg = c.urgent ? ' <span class="badge urgent">Urgent</span>' : "";
-        return '<li><button type="button" class="tq-ticket" data-card="' + esc(c.id) + '">' +
-          esc(c.title) + urg + key + "</button></li>";
-      }).join("") + "</ul>";
-    }
-
-    var systems = (S.systems || []).map(function (s) {
-      return "<li>" + systemProjectBtn(s) + "</li>";
+    var filt = ui.ticketFilter || "all";
+    var shown = tickets.filter(function (c) {
+      return filt === "all" || ticketQueueSection(c) === filt;
+    });
+    var sectionOpts = [
+      ["all", "All sections"],
+      ["new", "New (" + buckets.new.length + ")"],
+      ["waiting", "Waiting (" + buckets.waiting.length + ")"],
+      ["picked", "Picked up (" + buckets.picked.length + ")"],
+      ["closed", "Recently closed (" + buckets.closed.length + ")"],
+      ["unlinked", "Unlinked (" + buckets.unlinked.length + ")"]
+    ].map(function (pair) {
+      return '<option value="' + pair[0] + '"' + (filt === pair[0] ? " selected" : "") + ">" + esc(pair[1]) + "</option>";
     }).join("");
-
+    var ticketRows = shown.map(function (c) {
+      var sec = ticketQueueSection(c) || "";
+      var sys = c.systemId && system(c.systemId) ? system(c.systemId).name : "Unlinked";
+      var urg = c.urgent ? '<span class="badge urgent">' + icon("alert") + " Urgent</span>" : "";
+      var key = c.jiraKey ? '<span class="key" data-jira-key="' + esc(c.jiraKey) + '">' + esc(c.jiraKey) + "</span>" : "";
+      return "<tr class=\"dt-row-click\" data-card=\"" + esc(c.id) + "\"><td>" + esc(c.title) + " " + urg + "</td><td>" +
+        key + "</td><td>" + esc(sys) + "</td><td>" + esc(sec) + "</td></tr>";
+    }).join("");
+    if (!ticketRows) ticketRows = '<tr><td colspan="4" class="hint">None in the sample data for this filter.</td></tr>';
+    var systemRows = (S.systems || []).map(function (s) {
+      var p = s.projectId && project(s.projectId);
+      var owner = "—";
+      var backup = "—";
+      if (p && p.pics && p.pics.length) {
+        owner = userName(p.pics[0]);
+        if (p.pics[1]) backup = userName(p.pics[1]);
+      }
+      return "<tr><td>" + systemProjectBtn(s) + "</td><td>" + esc(owner) + "</td><td>" + esc(backup) + "</td><td></td></tr>";
+    }).join("");
     $("#screen").innerHTML =
-      '<div class="toolbar"><h1>Tickets queue</h1>' +
-      '<button type="button" class="btn btn-ghost simulate-jira-sync" title="Mockup only: cycles sample Jira status changes on demo tickets (F04).">Simulate Jira sync</button>' +
-      '<p class="note">Jira sync and pick-up are explained out loud in the review. This screen lists sample tickets only.</p></div>' +
-      '<section class="tq-systems"><h2>Systems</h2><p class="hint">Open the linked project page (F16). Owner and backup owner come with the full queue (F05).</p><ul>' +
-      systems + "</ul></section>" +
-      '<section class="tq-section"><h2>New</h2>' + ticketList(buckets.new) + "</section>" +
-      '<section class="tq-section"><h2>Waiting</h2>' + ticketList(buckets.waiting) + "</section>" +
-      '<section class="tq-section"><h2>Picked up</h2>' + ticketList(buckets.picked) + "</section>" +
-      '<section class="tq-section"><h2>Recently closed</h2>' + ticketList(buckets.closed) + "</section>" +
-      (buckets.unlinked.length
-        ? '<section class="tq-section"><h2>Unlinked</h2>' + ticketList(buckets.unlinked) + "</section>"
-        : '<section class="tq-section"><h2>Unlinked</h2><p class="hint">Tickets that match no system yet.</p></section>');
+      '<p class="note" style="padding:12px 16px 0;margin:0">Jira sync and pick-up are explained out loud in the review. This screen lists sample tickets only.</p>' +
+      '<div class="dt-wrap"><div class="dt-toolbar"><label>Section <select id="ticket-filter">' + sectionOpts +
+      "</select></label></div>" +
+      '<table class="data-table"><thead><tr><th>Title</th><th>Key</th><th>System</th><th>Section</th></tr></thead><tbody>' +
+      ticketRows + "</tbody></table></div>" +
+      '<div class="dt-wrap"><div class="dt-toolbar"><strong>Systems</strong></div>' +
+      '<table class="data-table"><thead><tr><th>Name</th><th>Owner</th><th>Backup</th><th></th></tr></thead><tbody>' +
+      systemRows + "</tbody></table></div>";
+    $("#ticket-filter").addEventListener("change", function (e) {
+      ui.ticketFilter = e.target.value;
+      render();
+    });
+    $all(".data-table tr[data-card]").forEach(function (row) {
+      row.addEventListener("click", function (e) {
+        if (e.target.closest(".key[data-jira-key]") || e.target.closest("[data-open-project]")) return;
+        openCard(row.getAttribute("data-card"));
+      });
+    });
   }
 
   // ---------- Project page (F16) ----------
@@ -2682,16 +3112,12 @@
       return;
     }
     if (TOP_NAV_SCREENS.indexOf(fromScreen) !== -1) ui.projectReturn = fromScreen;
-    ui.projectId = id;
-    ui.screen = "project";
-    closeDrawer();
-    render();
+    closePanel();
+    navigate("#/work/project/" + id);
   }
 
   function closeProject() {
-    ui.screen = ui.projectReturn || "board";
-    ui.projectId = "";
-    render();
+    navigate(hashForScreen(ui.projectReturn || "board"));
   }
 
   function renderProject() {
@@ -2723,22 +3149,31 @@
       checklistHtml = '<p class="hint">No checklist saved.</p>';
     }
 
+    var backHash = hashForScreen(ui.projectReturn || "board");
+    setHeader(p.name + (p.notInPlanning ? " (not in Planning)" : ""), "Project page (F16)",
+      '<button type="button" class="btn btn-ghost btn-icon" id="project-back" data-tip="Back to Work">' + icon("arrow-left") + "</button>" +
+      '<button type="button" class="btn btn-ghost" id="reset">Reset the mockup</button>');
+    wireResetButton();
+    var danger = "";
+    if (p.notInPlanning) {
+      danger = '<section class="settings-card danger-zone"><h2>Danger zone</h2><p class="hint">Delete removes the project and its task cards from the mockup. Tickets return to the unlinked queue.</p>' +
+        '<button type="button" class="btn btn-ghost" id="project-delete">' + icon("trash") + " Delete project</button></section>";
+    }
     $("#screen").innerHTML =
-      '<div class="toolbar project-toolbar">' +
-      '<button type="button" class="btn btn-ghost" id="project-back">Back</button>' +
-      "<h1>" + esc(p.name) + flags + "</h1></div>" +
       '<div class="project-page">' +
       projectControlsHTML(p, { context: "page" }) +
-      '<section class="project-stub"><h2>Planning dates</h2><p class="hint">As written beside parsed dates (F06). Not built yet.</p></section>' +
-      '<section class="project-stub"><h2>All tasks</h2><p class="hint">Includes Live cards no longer on the board (F01). Not built yet.</p></section>' +
-      '<section class="project-stub"><h2>Linked tickets</h2><p class="hint">Tickets for this system (F05). Not built yet.</p></section>' +
-      '<section><h2>Project history</h2>' + historyHtml + "</section>" +
+      '<section class="settings-card project-stub"><h2>Planning dates</h2><p class="hint">As written beside parsed dates (F06). Not built yet.</p></section>' +
+      '<section class="settings-card project-stub"><h2>All tasks</h2><p class="hint">Includes Live cards no longer on the board (F01). Not built yet.</p></section>' +
+      '<section class="settings-card project-stub"><h2>Linked tickets</h2><p class="hint">Tickets for this system (F05). Not built yet.</p></section>' +
+      '<section class="settings-card"><h2>Project history</h2>' + historyHtml + "</section>" +
       (p.doneChecklist || p.stage === "Completed"
-        ? '<section><h2>Done checklist</h2>' + checklistHtml + "</section>"
-        : '<section class="project-stub"><h2>Done checklist</h2><p class="hint">Shows here after completion (F07).</p></section>') +
-      "</div>";
+        ? '<section class="settings-card"><h2>Done checklist</h2>' + checklistHtml + "</section>"
+        : '<section class="settings-card project-stub"><h2>Done checklist</h2><p class="hint">Shows here after completion (F07).</p></section>') +
+      danger + "</div>";
 
     $("#project-back").addEventListener("click", closeProject);
+    var pd = $("#project-delete");
+    if (pd) pd.addEventListener("click", function () { confirmDeleteProject(p); });
     wireProjectControls($(".project-page"));
   }
 
@@ -2783,10 +3218,12 @@
         "'s list. To-do order changes only when Viewing as matches this dev.</p>"
       : "";
     var todoReorder = subject === ui.viewer;
+    setHeader("Work", WORK_TAB_DESC["my-work"], '<button type="button" class="btn btn-ghost" id="reset">Reset the mockup</button>');
+    wireResetButton();
     $("#screen").innerHTML =
-      '<div class="toolbar my-work-toolbar"><h1>My work</h1>' +
+      '<div class="toolbar my-work-toolbar">' +
       '<label>Show list for <select id="my-work-dev">' + devOpts + "</select></label>" +
-      '<span class="counter ' + counterClass(n) + '" title="Working on, against the soft limit">' +
+      '<span class="counter ' + counterClass(n) + '" data-tip="Working on, against the soft limit">' +
       n + "/" + S.settings.wipLimit + '</span>' +
       '<span class="hint">Includes picked-up tickets in Working on</span></div>' +
       reorderHint +
@@ -2881,7 +3318,7 @@
     titleLine += "</div>";
     var attrs = ' data-attention-action="card" data-card-id="' + esc(opts.cardId) + '"';
     return '<li class="strip-row">' +
-      '<span class="strip-initials" title="Owner">' + esc(opts.initials) + "</span>" +
+      '<span class="strip-initials" data-tip="Owner">' + esc(opts.initials) + "</span>" +
       '<div class="strip-body">' + titleLine +
       '<div class="strip-detail"><span class="strip-problem ' + sevCls + '">' + esc(opts.problem) + "</span> " +
       ctx + "</div></div>" +
@@ -2912,7 +3349,7 @@
   var MOVE_RE = /moved it from (.+) to (.+)/;
 
   function standupByDevDigest() {
-    var sinceDay = standupSinceDay();
+    var sinceDay = effectiveStandupSinceDay();
     var byDev = {};
     function ensure(uid) {
       if (!byDev[uid]) byDev[uid] = { moves: [], newCards: [], wentLive: [] };
@@ -3051,14 +3488,14 @@
       var has = block.moves.length || block.newCards.length || block.wentLive.length;
       if (!has && ui.standupDevFilter) {
         html += "<h3>" + esc(userName(u.id)) + '</h3><p class="hint">No card moves since ' +
-          esc(fmt(standupSinceIso(), true)) + ".</p>";
+          esc(fmt(effectiveStandupSinceIso(), true)) + ".</p>";
         return;
       }
       if (!has) return;
       any = true;
       var n = wipCount(u.id);
       html += '<div class="standup-dev-block"><h3>' + esc(userName(u.id)) +
-        ' <span class="counter ' + counterClass(n) + '" title="Working on WIP">' + n + "/" +
+        ' <span class="counter ' + counterClass(n) + '" data-tip="Working on WIP">' + n + "/" +
         S.settings.wipLimit + "</span></h3>";
       if (block.moves.length) {
         html += "<h4>Moved</h4><ul>";
@@ -3087,7 +3524,7 @@
       html += "</div>";
     });
     if (!any && !ui.standupDevFilter) {
-      return '<p class="hint">No card moves since ' + esc(fmt(standupSinceIso(), true)) + ".</p>";
+      return '<p class="hint">No card moves since ' + esc(fmt(effectiveStandupSinceIso(), true)) + ".</p>";
     }
     return '<div class="standup-by-dev">' + html + "</div>";
   }
@@ -3115,6 +3552,10 @@
         render();
       });
     }
+    wireDateControl(root, function (v) {
+      ui.standupSinceOverride = v;
+      render();
+    });
     $all(".standup-strip .strip-action[data-card-id]", root).forEach(function (btn) {
       btn.addEventListener("click", function () {
         openCard(btn.getAttribute("data-card-id"));
@@ -3123,45 +3564,90 @@
   }
 
   function renderStandup() {
-    var since = standupSinceIso();
+    var since = effectiveStandupSinceIso();
     var digest = projectChangesSinceStandup();
     var devOpts = '<option value="">All devs</option>' + people().map(function (u) {
       return '<option value="' + esc(u.id) + '"' + (ui.standupDevFilter === u.id ? " selected" : "") +
         ">" + esc(u.name) + (u.role === "lead" ? " (Lead)" : "") + "</option>";
     }).join("");
+    setHeader("Work", WORK_TAB_DESC.standup, '<button type="button" class="btn btn-ghost" id="reset">Reset the mockup</button>');
+    wireResetButton();
     $("#screen").innerHTML =
       '<div class="standup">' +
-      '<div class="toolbar"><h1>Standup view</h1>' +
-      '<p class="note">Since last standup (' + esc(fmt(since, true)) + ").</p>" +
-      '<label>Dev <select id="standup-dev-filter">' + devOpts + "</select></label></div>" +
-      '<section class="standup-section" data-standup="urgent"><h2>Urgent</h2>' + standupUrgentSectionHTML() + "</section>" +
-      '<section class="standup-section" data-standup="over-limit"><h2>Over the limit</h2>' +
+      '<div class="toolbar"><p class="note">Since ' + esc(fmt(since, true)) +
+      (ui.standupSinceOverride ? " (custom range)" : " (last scheduled standup)") + ".</p>" +
+      '<label>Dev <select id="standup-dev-filter">' + devOpts + "</select></label> " +
+      dateControlHtml({ id: "standup-since", value: ui.standupSinceOverride || "", label: "Since (optional)" }) +
+      "</div>" +
+      '<section class="settings-card standup-block" data-standup="urgent"><h2>Urgent</h2>' + standupUrgentSectionHTML() + "</section>" +
+      '<section class="settings-card standup-block" data-standup="over-limit"><h2>Over the limit</h2>' +
       standupOverLimitSectionHTML() + "</section>" +
-      '<section class="standup-section" data-standup="stuck"><h2>Stuck</h2>' + standupStuckSectionHTML() + "</section>" +
-      '<section class="standup-section" data-standup="waiting"><h2>Waiting on</h2>' +
+      '<section class="settings-card standup-block" data-standup="stuck"><h2>Stuck</h2>' + standupStuckSectionHTML() + "</section>" +
+      '<section class="settings-card standup-block" data-standup="waiting"><h2>Waiting on</h2>' +
       standupWaitingSectionHTML() + "</section>" +
-      '<section class="standup-section" data-standup="by-dev"><h2>By dev</h2>' +
+      '<section class="settings-card standup-block" data-standup="by-dev"><h2>By dev</h2>' +
       standupByDevSectionHTML() + "</section>" +
-      '<section class="standup-section" data-standup="project-changes"><h2>Project changes</h2>' +
+      '<section class="settings-card standup-block" data-standup="project-changes"><h2>Project changes</h2>' +
       standupProjectChangesHTML(digest) + "</section></div>";
     wireStandup();
+  }
+
+  // ---------- Overview & Reports stubs ----------
+
+  function renderOverview() {
+    setHeader("Overview", "Placeholder dashboard — metrics come from Kulify in the real app.",
+      '<button type="button" class="btn btn-ghost" id="reset">Reset the mockup</button>');
+    wireResetButton();
+    var cardCount = S.cards.filter(function (c) { return c.kind === "task"; }).length;
+    var urgent = S.cards.filter(function (c) { return c.urgent; }).length;
+    $("#screen").innerHTML =
+      '<div class="overview-grid">' +
+      '<div class="overview-card"><h2>Open tasks</h2><p class="overview-metric tabular-nums">' + cardCount + "</p></div>" +
+      '<div class="overview-card"><h2>Urgent now</h2><p class="overview-metric tabular-nums">' + urgent + "</p></div>" +
+      '<div class="overview-card"><h2>Standup</h2><p class="hint">Open the standup snapshot for this period (D58 links here in Kulify).</p>' +
+      '<a class="btn btn-primary" href="#/work/standup">Open Standup view</a></div>' +
+      '<div class="overview-card"><h2>Work board</h2><p class="hint">Delivery views live under Work.</p>' +
+      '<a class="btn btn-secondary" href="#/work/board">Open board</a></div></div>';
+  }
+
+  function renderReports() {
+    setHeader("Work", WORK_TAB_DESC.reports, '<button type="button" class="btn btn-ghost" id="reset">Reset the mockup</button>');
+    wireResetButton();
+    $("#screen").innerHTML =
+      '<div class="settings-card" style="margin:16px">' +
+      "<h2>Reports (F20)</h2><p class=\"hint\">Not built yet. Date range control for a future export:</p>" +
+      dateControlHtml({ id: "reports-since", label: "From (optional)" }) +
+      '<p class="hint" style="margin-top:12px">Full Reports tab stays disabled until the retro agrees scope.</p></div>';
+    wireDateControl($("#screen"));
+  }
+
+  function wireResetButton() {
+    var btn = $("#reset");
+    if (!btn || btn.dataset.wired) return;
+    btn.dataset.wired = "1";
+    btn.addEventListener("click", function () {
+      reset();
+      resetBoardViewState();
+      ui.projectId = "";
+      ui.projectReturn = "board";
+      ui.myWorkDev = "";
+      closePanel();
+      navigate("#/work/board");
+      toast("Back to the starting data.");
+    });
   }
 
   // ---------- Shell ----------
 
   function render() {
-    $all(".nav [data-screen]").forEach(function (b) {
-      if (TOP_NAV_SCREENS.indexOf(ui.screen) !== -1 && b.dataset.screen === ui.screen) {
-        b.setAttribute("aria-current", "page");
-      } else {
-        b.removeAttribute("aria-current");
-      }
-    });
-    if (ui.screen === "board") renderBoard();
+    syncShellChrome(parseHash());
+    if (ui.screen === "overview") renderOverview();
+    else if (ui.screen === "board") renderBoard();
     else if (ui.screen === "timeline") renderTimeline();
     else if (ui.screen === "my-work") renderMyWork();
     else if (ui.screen === "standup") renderStandup();
     else if (ui.screen === "tickets") renderTickets();
+    else if (ui.screen === "reports") renderReports();
     else if (ui.screen === "project") renderProject();
     else renderBoard();
   }
@@ -3169,37 +3655,48 @@
   function init() {
     reset();
     $("#mock-note").textContent = S.meta.note;
-    var sel = $("#viewer");
-    sel.innerHTML = S.users.filter(function (u) { return u.id !== "jira"; }).map(function (u) {
-      return '<option value="' + esc(u.id) + '">' + esc(u.name) + (u.role === "lead" ? " (Lead)" : "") + "</option>";
-    }).join("");
-    sel.value = ui.viewer;
-    sel.addEventListener("change", function () {
-      ui.viewer = sel.value;
-      ui.myWorkDev = "";
-      closeDrawer();
-      render();
-    });
-    $all(".nav [data-screen]").forEach(function (b) {
+    wireRailIcons();
+    wireTooltips();
+    wireResetButton();
+    $all(".rail-item[data-hash]").forEach(function (b) {
       b.addEventListener("click", function () {
-        ui.screen = b.dataset.screen;
-        ui.projectId = "";
-        ui.projectReturn = "board";
-        if (b.dataset.screen === "my-work" && !ui.myWorkDev) ui.myWorkDev = "";
-        closeDrawer();
-        render();
+        if (b.getAttribute("aria-disabled") === "true") return;
+        closePanel();
+        navigate(b.getAttribute("data-hash"));
       });
     });
-    $("#reset").addEventListener("click", function () {
-      reset();
-      resetBoardViewState();
-      ui.screen = "board";
-      ui.projectId = "";
-      ui.projectReturn = "board";
-      ui.myWorkDev = "";
-      closeDrawer();
-      render();
-      toast("Back to the starting data.");
+    $("#account-btn").addEventListener("click", function (e) {
+      e.stopPropagation();
+      closePopover();
+      var vu = user(ui.viewer);
+      var theme = readThemePref();
+      var html = "<h3>" + esc(vu ? vu.name : "Viewer") + "</h3><p>" + esc(vu && vu.role === "lead" ? "Lead" : "Developer") + "</p>" +
+        "<label>Viewing as<select id=\"account-viewer\">" +
+        S.users.filter(function (u) { return u.id !== "jira"; }).map(function (u) {
+          return '<option value="' + esc(u.id) + '"' + (ui.viewer === u.id ? " selected" : "") + ">" + esc(u.name) + "</option>";
+        }).join("") + "</select></label>" +
+        '<p class="text-12" style="margin:10px 0 4px">Theme</p><div class="theme-seg">' +
+        ["system", "light", "dark"].map(function (m) {
+          return '<button type="button" data-theme-mode="' + m + '"' + (theme === m ? ' class="active"' : "") + ">" + m + "</button>";
+        }).join("") + "</div>";
+      openPopoverAt($("#account-btn"), html, "account-popover");
+      $("#account-viewer").addEventListener("change", function (ev) {
+        ui.viewer = ev.target.value;
+        ui.myWorkDev = "";
+        closePanel();
+        render();
+      });
+      $all(".theme-seg button").forEach(function (tb) {
+        tb.addEventListener("click", function () { applyThemeMode(tb.getAttribute("data-theme-mode")); });
+      });
+    });
+    document.addEventListener("click", function (e) {
+      if (e.target.closest(".popover") || e.target.closest("#account-btn")) return;
+      closePopover();
+    });
+    window.addEventListener("hashchange", function () { applyRoute(parseHash()); });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") { closePopover(); closePanel(); }
     });
     document.addEventListener("click", function (e) {
       if (e.target.closest(".simulate-jira-sync")) {
@@ -3207,7 +3704,7 @@
         simulateJiraSync();
         return;
       }
-      var tqEl = e.target.closest(".tq-ticket[data-card]");
+      var tqEl = e.target.closest(".tq-ticket[data-card], tr[data-card]");
       if (tqEl && !e.target.closest(".key[data-jira-key]")) {
         openCard(tqEl.getAttribute("data-card"));
         return;
@@ -3217,7 +3714,8 @@
         e.preventDefault();
         var pid = openEl.getAttribute("data-open-project");
         if (pid) {
-          var from = TOP_NAV_SCREENS.indexOf(ui.screen) !== -1 ? ui.screen : (ui.projectReturn || "board");
+          var from = ui.screen === "project" ? (ui.projectReturn || "board")
+            : (TOP_NAV_SCREENS.indexOf(ui.screen) !== -1 ? ui.screen : (ui.projectReturn || "board"));
           openProject(pid, from);
         }
         return;
@@ -3229,7 +3727,8 @@
       var key = keyEl.getAttribute("data-jira-key");
       toast(key + ": open this ticket in Jira yourself. Write-back isn't connected in the mockup.");
     });
-    render();
+    if (!location.hash) location.replace("#/work/board");
+    else applyRoute(parseHash());
   }
 
   // ?verify=1 only: guard probes for empty Jira demo steps and invalid demo card ids (automated gate, not review).
@@ -3266,6 +3765,25 @@
       clearToasts();
       return results;
     };
+
+    function assertJiraSyncProbeResults(results) {
+      results.forEach(function (r) {
+        if (r.id === "empty-steps" && r.toast.indexOf("No Jira sync demo steps") === -1) {
+          window.__mockupVerify.errors.push("jira-sync-guard empty-steps: unexpected toast");
+        }
+        if (r.id === "bad-card" && r.toast.indexOf("isn\u2019t in the mockup data") === -1) {
+          window.__mockupVerify.errors.push("jira-sync-guard bad-card: unexpected toast");
+        }
+      });
+    }
+
+    queueMicrotask(function () {
+      try {
+        assertJiraSyncProbeResults(window.__mockupVerify.runJiraSyncGuardProbes());
+      } catch (err) {
+        window.__mockupVerify.errors.push("jira-sync-guard threw: " + (err && err.message ? err.message : String(err)));
+      }
+    });
   }
 
   init();

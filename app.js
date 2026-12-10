@@ -60,13 +60,28 @@
     projectReturn: "board",
     jiraSyncStep: 0,
     drawerCardId: "",
-    myWorkDev: ""
+    myWorkDev: "",
+    buildRowSort: "default",
+    attentionExpanded: false,
+    attentionCollapsed: false,
+    comingUpExpanded: false,
+    comingUpCollapsed: false,
+    collapsedRows: {}
   };
 
   function reset() {
     S = JSON.parse(JSON.stringify(ORIGINAL));
     if (!ui.viewer) ui.viewer = S.meta.defaultViewer || leadId();
     ui.jiraSyncStep = 0;
+  }
+
+  function resetBoardViewState() {
+    ui.buildRowSort = "default";
+    ui.attentionExpanded = false;
+    ui.attentionCollapsed = false;
+    ui.comingUpExpanded = false;
+    ui.comingUpCollapsed = false;
+    ui.collapsedRows = {};
   }
 
   // ---------- Helpers ----------
@@ -985,6 +1000,411 @@
 
   // ---------- Board ----------
 
+  var BUILD_STAGE_RANK = { Live: 0, UAT: 1, Pilot: 2, Development: 3 };
+  var ATTENTION_STRIP_LIMIT = 5;
+  var COMING_UP_STRIP_LIMIT = 5;
+  var COMING_UP_DAYS = 7;
+  var ATTENTION_KIND_ICON = {
+    overdue: "icon-overdue",
+    stuck: "icon-stuck",
+    overlimit: "icon-overlimit",
+    "check-date": "icon-checkdate"
+  };
+
+  function firstPicInitials(p) {
+    var id = p && p.pics && p.pics[0];
+    return id ? user(id).initials : "?";
+  }
+
+  function cardDateOverdueDays(c) {
+    if (!c.date) return 0;
+    var d = today() - toDay(c.date.value);
+    return d > 0 ? d : 0;
+  }
+
+  function stuckDetailPhrase(c) {
+    var s = ageDays(c) + "d · stuck";
+    if (c.waitingOn && isPending(c.stage)) {
+      s += ", waiting on " + c.waitingOn.cat;
+    }
+    return s;
+  }
+
+  function cardDateContextPhrase(c) {
+    if (!c.date) return "";
+    return c.date.type + " " + fmt(c.date.value);
+  }
+
+  // F09 / D50: same middot phrasing on the card face and Needs attention strip.
+  function cardAttentionParts(c) {
+    var stuck = isStuck(c);
+    var od = cardDateOverdueDays(c);
+    if (od > 0) {
+      var ctx = [];
+      if (stuck) ctx.push(stuckDetailPhrase(c));
+      ctx.push(cardDateContextPhrase(c));
+      return {
+        kind: "overdue",
+        severity: 1,
+        daysLate: od,
+        problem: od + "d overdue",
+        context: ctx.join(" · ")
+      };
+    }
+    if (stuck) {
+      return {
+        kind: "stuck",
+        severity: 2,
+        daysLate: ageDays(c),
+        problem: stuckDetailPhrase(c),
+        context: c.stage
+      };
+    }
+    return null;
+  }
+
+  function stripDateLabel(iso, approx) {
+    return (approx ? "~" : "") + fmt(iso);
+  }
+
+  function comingUpDayHeading(iso) {
+    var d = toDay(iso);
+    var t = today();
+    if (d === t) return "Today";
+    if (d === t + 1) return "Tomorrow";
+    return fmt(iso);
+  }
+
+  function sortAttentionItems(items) {
+    items.sort(function (a, b) {
+      if (a.severity !== b.severity) return a.severity - b.severity;
+      if (a.daysLate !== b.daysLate) return b.daysLate - a.daysLate;
+      var ta = (a.title || a.projectName || "").toLowerCase();
+      var tb = (b.title || b.projectName || "").toLowerCase();
+      if (ta !== tb) return ta < tb ? -1 : 1;
+      return 0;
+    });
+    return items;
+  }
+
+  function attentionActionLabel(it) {
+    if (it.kind === "overdue") return "Update date";
+    if (it.kind === "stuck") return "Open card";
+    if (it.kind === "overlimit") return "Open My work";
+    if (it.kind === "check-date") return "Check in sheet";
+    return "Open";
+  }
+
+  function attentionRowHTML(it) {
+    var sevCls = it.severity === 1 ? "sev-overdue" : "sev-amber";
+    var icon = ATTENTION_KIND_ICON[it.kind] || "icon-stuck";
+    var attrs = ' data-attention-action="' + esc(it.action) + '"';
+    if (it.cardId) attrs += ' data-card-id="' + esc(it.cardId) + '"';
+    if (it.userId) attrs += ' data-user-id="' + esc(it.userId) + '"';
+    if (it.projectId) attrs += ' data-project-id="' + esc(it.projectId) + '"';
+    if (it.toastText) attrs += ' data-toast="' + esc(it.toastText) + '"';
+    var proj = it.projectName
+      ? '<div class="strip-project">' + esc(it.projectName) + "</div>" : "";
+    var ctx = it.context ? '<span class="strip-context">' + esc(it.context) + "</span>" : "";
+    return '<li class="strip-row">' +
+      '<span class="strip-initials" title="Owner">' + esc(it.initials) + "</span>" +
+      '<div class="strip-body">' +
+      '<div class="strip-title">' + esc(it.title) + "</div>" + proj +
+      '<div class="strip-detail"><span class="strip-icon ' + icon + '" aria-hidden="true"></span>' +
+      '<span class="strip-problem ' + sevCls + '">' + esc(it.problem) + "</span> " + ctx + "</div></div>" +
+      '<button type="button" class="strip-action ' + sevCls + '"' + attrs + ">" + esc(attentionActionLabel(it)) + "</button></li>";
+  }
+
+  function goLiveDay(p) {
+    var gl = p.planning && p.planning.goLive;
+    return gl && gl.date ? toDay(gl.date) : Infinity;
+  }
+
+  function buildStageRank(stage) {
+    return BUILD_STAGE_RANK[stage] != null ? BUILD_STAGE_RANK[stage] : 9;
+  }
+
+  function compareBuildProjectsDefault(a, b) {
+    var ra = buildStageRank(a.stage);
+    var rb = buildStageRank(b.stage);
+    if (ra !== rb) return ra - rb;
+    var ga = goLiveDay(a);
+    var gb = goLiveDay(b);
+    if (ga !== gb) return ga - gb;
+    return a.name.localeCompare(b.name);
+  }
+
+  function buildProjectsForBoard() {
+    var list = S.projects.filter(function (p) {
+      return p.area === "build" && BUILD_STAGES.indexOf(p.stage) !== -1;
+    });
+    list.sort(function (a, b) {
+      if (ui.buildRowSort === "name") return a.name.localeCompare(b.name);
+      if (ui.buildRowSort === "goLive") {
+        var d = goLiveDay(a) - goLiveDay(b);
+        if (d !== 0) return d;
+        return a.name.localeCompare(b.name);
+      }
+      if (ui.buildRowSort === "pic") {
+        var pa = picNames(a);
+        var pb = picNames(b);
+        if (pa !== pb) return pa < pb ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      }
+      return compareBuildProjectsDefault(a, b);
+    });
+    return list;
+  }
+
+  function maintenanceProjectsForBoard() {
+    return S.projects.filter(function (p) {
+      return p.area === "maintenance" && p.stage !== "Completed";
+    }).sort(function (a, b) { return a.name.localeCompare(b.name); });
+  }
+
+  function peopleForBoard() {
+    return people().slice().sort(function (a, b) {
+      return userName(a.id).localeCompare(userName(b.id));
+    });
+  }
+
+  function projectVisibleForDevFilter(p) {
+    if (!ui.devFilter) return true;
+    if ((p.pics || []).indexOf(ui.devFilter) !== -1) return true;
+    return S.cards.some(function (c) {
+      return c.projectId === p.id && onBoard(c) && visibleByFilter(c);
+    });
+  }
+
+  function hiddenLiveCount(projectId) {
+    return S.cards.filter(function (c) {
+      return c.projectId === projectId && c.stage === "Live" && !onBoard(c);
+    }).length;
+  }
+
+  function goLiveChipHTML(p) {
+    var pl = p.planning;
+    if (!pl || !pl.goLive) return "";
+    var gl = pl.goLive;
+    var text = gl.date ? fmt(gl.date, true) : (gl.raw || "");
+    if (!text) return "";
+    return '<span class="go-live-chip" title="Planning go-live">Go-live ' + esc(text) + "</span>";
+  }
+
+  function collectAttentionItems() {
+    var items = [];
+    var lim = S.settings.wipLimit;
+    people().forEach(function (u) {
+      if (ui.devFilter && ui.devFilter !== u.id) return;
+      var n = wipCount(u.id);
+      if (n > lim) {
+        items.push({
+          kind: "overlimit",
+          severity: 2,
+          daysLate: n - lim,
+          initials: user(u.id).initials,
+          title: userName(u.id),
+          projectName: "",
+          problem: "Over limit",
+          context: n + " of " + lim + " in Working on",
+          action: "my-work",
+          userId: u.id
+        });
+      }
+    });
+    S.cards.filter(function (c) { return onBoard(c) && visibleByFilter(c); }).forEach(function (c) {
+      var parts = cardAttentionParts(c);
+      if (!parts) return;
+      var p = project(c.projectId);
+      items.push({
+        kind: parts.kind,
+        severity: parts.severity,
+        daysLate: parts.daysLate,
+        initials: c.owner ? user(c.owner).initials : "?",
+        title: c.title,
+        projectName: p ? p.name : "",
+        problem: parts.problem,
+        context: parts.context,
+        action: "card",
+        cardId: c.id
+      });
+    });
+    S.projects.forEach(function (p) {
+      if (!p.planning) return;
+      var issues = checkDate(p.planning);
+      if (!issues.length || !projectVisibleForDevFilter(p)) return;
+      items.push({
+        kind: "check-date",
+        severity: 2,
+        daysLate: 0,
+        initials: firstPicInitials(p),
+        title: p.name,
+        projectName: "",
+        problem: "Check date",
+        context: issues.join(" · "),
+        action: "check-sheet",
+        projectId: p.id,
+        toastText: "Check " + p.name + " in the Planning sheet — " + issues[0]
+      });
+    });
+    return sortAttentionItems(items);
+  }
+
+  function comingUpInWindow(iso) {
+    var d = toDay(iso);
+    var t = today();
+    return d >= t && d <= t + COMING_UP_DAYS;
+  }
+
+  function collectComingUpItems() {
+    var items = [];
+    var seen = {};
+    function add(item) {
+      var key = item.key;
+      if (seen[key]) return;
+      seen[key] = true;
+      items.push(item);
+    }
+    var kindLabels = { handshake: "Handshake", uat: "UAT", goLive: "Go-live" };
+    S.projects.forEach(function (p) {
+      if (!projectVisibleForDevFilter(p)) return;
+      var pl = p.planning;
+      if (!pl) return;
+      [["handshake", "handshake"], ["uat", "uat"], ["goLive", "goLive"]].forEach(function (pair) {
+        var d = pl[pair[0]];
+        if (!d || !d.date || !comingUpInWindow(d.date)) return;
+        var kindKey = pair[1];
+        add({
+          key: p.id + "-" + pair[0] + "-" + d.date,
+          sort: d.date + p.name,
+          day: d.date,
+          kind: kindLabels[kindKey],
+          kindKey: kindKey,
+          approx: !!d.approx,
+          initials: firstPicInitials(p),
+          title: p.name,
+          sub: kindKey === "handshake" ? "starts" : "",
+          dateLabel: stripDateLabel(d.date, !!d.approx),
+          open: "project",
+          projectId: p.id
+        });
+      });
+    });
+    S.cards.filter(function (c) { return onBoard(c) && visibleByFilter(c) && c.date; }).forEach(function (c) {
+      if (!comingUpInWindow(c.date.value)) return;
+      var p = project(c.projectId);
+      var kind = c.date.type;
+      add({
+        key: c.id + "-card-" + c.date.value,
+        sort: c.date.value + c.title,
+        day: c.date.value,
+        kind: kind,
+        kindKey: kind.toLowerCase().replace(/\s+/g, ""),
+        approx: false,
+        initials: c.owner ? user(c.owner).initials : "?",
+        title: c.title,
+        sub: p ? p.name : "",
+        dateLabel: stripDateLabel(c.date.value, false),
+        open: "card",
+        cardId: c.id
+      });
+    });
+    items.sort(function (a, b) { return a.sort < b.sort ? -1 : a.sort > b.sort ? 1 : 0; });
+    return items;
+  }
+
+  function comingUpListHTML(coming, expanded) {
+    if (!coming.length) {
+      return '<li class="empty">Nothing in the next ' + COMING_UP_DAYS + " days.</li>";
+    }
+    var limit = expanded ? coming.length : COMING_UP_STRIP_LIMIT;
+    var shown = 0;
+    var lastDay = null;
+    var html = "";
+    coming.forEach(function (it) {
+      if (shown >= limit) return;
+      if (it.day !== lastDay) {
+        var headCls = toDay(it.day) === today() ? "strip-dayhead strip-dayhead-today" : "strip-dayhead";
+        html += '<li class="' + headCls + '">' + esc(comingUpDayHeading(it.day)) + "</li>";
+        lastDay = it.day;
+      }
+      shown++;
+      var chipCls = "coming-kind-chip kind-" + it.kindKey.replace(/[^a-z0-9-]/gi, "");
+      var sub = it.sub ? '<div class="strip-project">' + esc(it.sub) + "</div>" : "";
+      var attrs = ' data-coming-open="' + esc(it.open) + '"';
+      if (it.projectId) attrs += ' data-project-id="' + esc(it.projectId) + '"';
+      if (it.cardId) attrs += ' data-card-id="' + esc(it.cardId) + '"';
+      html += '<li><button type="button" class="strip-row strip-row-btn coming-up-row"' + attrs + ">" +
+        '<span class="strip-initials">' + esc(it.initials) + "</span>" +
+        '<div class="strip-body">' +
+        '<span class="' + chipCls + '">' + esc(it.kind) + "</span> " +
+        '<span class="strip-title-inline">' + esc(it.title) + "</span>" + sub + "</div>" +
+        '<span class="coming-date-label">' + esc(it.dateLabel) + "</span></button></li>";
+    });
+    return html;
+  }
+
+  function boardStripsHTML() {
+    var attention = collectAttentionItems();
+    var coming = collectComingUpItems();
+    var attShown = ui.attentionExpanded ? attention : attention.slice(0, ATTENTION_STRIP_LIMIT);
+    var attList = ui.attentionCollapsed ? "" : attShown.map(attentionRowHTML).join("");
+    if (!attList && !ui.attentionCollapsed) attList = '<li class="empty">Nothing needs attention right now.</li>';
+    var attMore = !ui.attentionExpanded && attention.length > ATTENTION_STRIP_LIMIT
+      ? '<button type="button" class="strip-more" data-attention-expand>Show all (' + attention.length + ")</button>" : "";
+    var attChevron = ui.attentionCollapsed ? "▸" : "▾";
+    var comingList = ui.comingUpCollapsed ? "" : comingUpListHTML(coming, ui.comingUpExpanded);
+    var comingMore = !ui.comingUpExpanded && coming.length > COMING_UP_STRIP_LIMIT
+      ? '<button type="button" class="strip-more" data-coming-expand>Show all (' + coming.length + ")</button>" : "";
+    var comingChevron = ui.comingUpCollapsed ? "▸" : "▾";
+  return '<div class="board-strips">' +
+      '<section class="board-strip needs-attention" aria-label="Needs attention">' +
+      '<header class="strip-head"><button type="button" class="strip-toggle" data-strip-collapse="attention" aria-expanded="' +
+      !ui.attentionCollapsed + '"><span class="strip-chevron" aria-hidden="true">' + attChevron + "</span> Needs attention · " +
+      attention.length + "</button>" + attMore + "</header>" +
+      (ui.attentionCollapsed ? "" : '<ul class="strip-list">' + attList + "</ul>") +
+      "</section>" +
+      '<section class="board-strip coming-up" aria-label="Coming up">' +
+      '<header class="strip-head"><button type="button" class="strip-toggle" data-strip-collapse="coming" aria-expanded="' +
+      !ui.comingUpCollapsed + '"><span class="strip-chevron" aria-hidden="true">' + comingChevron + '</span> Coming up <span class="tbc">7 days: to confirm</span></button>' +
+      comingMore + "</header>" +
+      (ui.comingUpCollapsed ? "" : '<ul class="strip-list">' + comingList + "</ul>") +
+      "</section></div>";
+  }
+
+  function projectMenuHTML(p) {
+    var maint = "";
+    if (p.stage === "Live" && (p.area === "build" || p.area === "maintenance")) {
+      var label = p.area === "maintenance" ? "Move to Build" : "Move to Maintenance";
+      maint = '<button type="button" class="btn btn-ghost btn-sm" data-maint-toggle="' + esc(p.id) + '">' + esc(label) + "</button>";
+    }
+    return '<div class="project-menu-inner">' +
+      '<label class="project-stage-wrap">Project stage <select class="project-stage" data-project-stage data-project-id="' + esc(p.id) + '">' +
+      projectStageOptionsHTML(p) + "</select></label>" + maint +
+      '<button type="button" class="btn btn-ghost btn-sm" data-project-pics="' + esc(p.id) + '">Change PICs</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-open-project-menu="' + esc(p.id) + '">Project page</button></div>';
+  }
+
+  function showProjectMenu(btn, p) {
+    closePopover();
+    var pop = document.createElement("div");
+    pop.className = "popover project-menu";
+    pop.id = "popover";
+    pop.innerHTML = "<strong>Project menu (F16)</strong>" + projectMenuHTML(p);
+    document.body.appendChild(pop);
+    wireProjectControls(pop);
+    $all("[data-open-project-menu]", pop).forEach(function (b) {
+      b.addEventListener("click", function (e) {
+        e.stopPropagation();
+        closePopover();
+        openProject(b.getAttribute("data-open-project-menu"), "board");
+      });
+    });
+    var r = btn.getBoundingClientRect();
+    pop.style.top = (window.scrollY + r.bottom + 6) + "px";
+    pop.style.left = Math.max(8, Math.min(window.innerWidth - 320, window.scrollX + r.left - 120)) + "px";
+  }
+
   function cardHTML(c, opts) {
     opts = opts || {};
     var p = project(c.projectId);
@@ -999,26 +1419,30 @@
     if (c.jiraKey) {
       parts.push('<div class="row"><span></span>' + jiraKeyControl(c.jiraKey) + "</div>");
     }
-    if (c.date) {
+    var attParts = cardAttentionParts(c);
+    if (attParts) {
+      var sevCls = attParts.severity === 1 ? "sev-overdue" : "sev-amber";
+      parts.push('<div class="card-status"><span class="strip-problem ' + sevCls + '">' + esc(attParts.problem) +
+        "</span>" + (attParts.context ? ' <span class="strip-context">' + esc(attParts.context) + "</span>" : "") + "</div>");
+    } else if (c.date) {
       var d = toDay(c.date.value) - t;
-      var rel = d < 0 ? "overdue" : d === 0 ? "today" : d <= 7 ? "in " + d + (d === 1 ? " day" : " days") : "";
-      var cls = d < 0 ? "overdue" : d <= 7 ? "soon" : "";
+      var rel = d === 0 ? "today" : d > 0 && d <= 7 ? "in " + d + (d === 1 ? " day" : " days") : "";
+      var cls = d <= 7 && d >= 0 ? "soon" : "";
       parts.push('<div class="when ' + cls + '">' + esc(c.date.type) + " " + esc(fmt(c.date.value)) +
         (rel ? " (" + rel + ")" : "") + "</div>");
     }
-    if (c.waitingOn && isPending(c.stage)) {
+    if (c.waitingOn && isPending(c.stage) && !attParts) {
       parts.push('<div class="wait">Waiting on: ' + esc(c.waitingOn.cat) +
         (c.waitingOn.name ? " (" + esc(c.waitingOn.name) + ")" : "") + "</div>");
     }
     if (c.openInJira) parts.push('<div class="wait">Open in Jira to close</div>');
     var age = ageDays(c);
-    var stuck = isStuck(c);
     var badge = c.urgent ? '<span class="badge urgent">Urgent</span>'
       : c.kind === "ticket" ? '<span class="badge ticket">Ticket</span>'
       : p && p.area === "maintenance" ? '<span class="badge maint">Maintenance</span>' : "";
-    parts.push('<div class="row"><span class="age' + (stuck ? " stuck" : "") + '" title="' +
-      (stuck ? "Stuck: over " + S.settings.stuckDays + " days in this stage" : "Days in this stage") + '">' +
-      age + "d in stage" + (stuck ? ", stuck" : "") + "</span>" + badge + "</div>");
+    var ageLabel = age + "d in stage";
+    parts.push('<div class="row"><span class="age" title="Days in this stage">' +
+      ageLabel + "</span>" + badge + "</div>");
     var who = c.owner
       ? '<span title="' + esc(userName(c.owner)) + '">' + esc(user(c.owner).initials) + "</span>"
       : '<span class="unassigned" title="No Jira assignee yet">Unassigned</span>';
@@ -1067,6 +1491,13 @@
       var body = stage === "To do"
         ? todoCellInner(inCell, {}, true)
         : inCell.map(cardHTML).join("");
+      if (stage === "Live" && opts.projectId) {
+        var hid = hiddenLiveCount(opts.projectId);
+        if (hid) {
+          body += '<button type="button" class="went-live-earlier" data-went-live-project="' + esc(opts.projectId) + '">+' +
+            hid + " went live earlier</button>";
+        }
+      }
       return '<div class="cell' + (opts.urgent ? " urgent" : "") + '" data-row="' + esc(rowKey) + '" data-stage="' + esc(stage) + '">' +
         body + add + "</div>";
     }).join("");
@@ -1096,37 +1527,35 @@
       (ui.byPerson ? "Grouped by owner. Counter: cards in Working on against the soft limit of " + S.settings.wipLimit + "."
         : "One row per project in Development, Pilot, UAT or Live.") + "</small></span></div>");
     if (ui.byPerson) {
-      people().forEach(function (u) {
+      peopleForBoard().forEach(function (u) {
         var key = "u:" + u.id;
         var mine = cards.filter(function (c) { return rowOf(c) === key; });
         if (ui.devFilter && ui.devFilter !== u.id) return;
         var n = wipCount(u.id);
-        html.push('<div class="rowhead"><div class="name">' + esc(u.name) +
+        html.push('<div class="rowhead"><div class="rowhead-line"><div class="name">' + esc(u.name) +
           '<span class="counter ' + counterClass(n) + '" title="Working on, against the soft limit">' + n + "/" + S.settings.wipLimit + "</span></div>" +
-          '<div class="meta">Includes picked-up tickets in Working on</div></div>');
+          '<span class="rowhead-meta">' + mine.length + (mine.length === 1 ? " card" : " cards") + "</span></div></div>");
         html.push(cellsHTML(key, mine, {}));
       });
     } else {
-      S.projects.filter(function (p) { return p.area === "build" && BUILD_STAGES.indexOf(p.stage) !== -1; })
-        .forEach(function (p) {
-          var key = "p:" + p.id;
-          var mine = cards.filter(function (c) { return rowOf(c) === key; });
-          if (ui.devFilter && !mine.length) return;
-          html.push(projectHead(p));
-          html.push(cellsHTML(key, mine, { canAdd: true }));
-        });
+      buildProjectsForBoard().forEach(function (p) {
+        var key = "p:" + p.id;
+        var mine = cards.filter(function (c) { return rowOf(c) === key; });
+        if (ui.devFilter && !projectVisibleForDevFilter(p)) return;
+        html.push(projectHead(p, mine));
+        if (!ui.collapsedRows[key]) html.push(cellsHTML(key, mine, { canAdd: true, projectId: p.id }));
+      });
     }
 
     // Maintenance area
     html.push('<div class="area"><span class="stick">Maintenance <small>Live systems that still get regular updates.</small>' +
       '<span class="tbc" title="F03 open question">Whether Working on here counts toward the limit: to confirm</span></span></div>');
-    S.projects.filter(function (p) { return p.area === "maintenance" && p.stage !== "Completed"; })
-      .forEach(function (p) {
+    maintenanceProjectsForBoard().forEach(function (p) {
       var key = "p:" + p.id;
       var mine = cards.filter(function (c) { return rowOf(c) === key; });
-      if (ui.devFilter && !mine.length) return;
-      html.push(projectHead(p, ui.byPerson ? { link: false } : {}));
-      html.push(cellsHTML(key, mine, { canAdd: true }));
+      if (ui.devFilter && !projectVisibleForDevFilter(p)) return;
+      html.push(projectHead(p, mine, ui.byPerson ? { link: false } : {}));
+      if (!ui.collapsedRows[key]) html.push(cellsHTML(key, mine, { canAdd: true, projectId: p.id }));
     });
 
     // Pending Handshake
@@ -1139,15 +1568,25 @@
     return '<div class="board" id="board">' + html.join("") + "</div>";
   }
 
-  function projectHead(p, opts) {
+  function projectHead(p, rowCards, opts) {
     opts = opts || {};
+    rowCards = rowCards || [];
+    var key = "p:" + p.id;
+    var collapsed = !!ui.collapsedRows[key];
     var flags = p.notInPlanning ? ' <span class="tbc" style="border-style:solid">Not in Planning</span>' : "";
     var nameCell = opts.link === false ? esc(p.name) : projectOpenBtn(p);
-    var controls = (p.area === "build" || p.area === "maintenance")
-      ? projectControlsHTML(p, { context: "row" }) : "";
-    return '<div class="rowhead"><div class="name">' + nameCell + flags + "</div>" +
-      '<div class="meta">PIC: ' + esc(picNames(p)) +
-      (p.area === "maintenance" ? " · Maintenance" : "") + "</div>" + controls + "</div>";
+    var stuckN = rowCards.filter(isStuck).length;
+    var meta = rowCards.length + " cards · " + stuckN + " stuck" +
+      (p.area === "maintenance" ? " · Maintenance" : "");
+    return '<div class="rowhead' + (collapsed ? " row-collapsed" : "") + '">' +
+      '<div class="rowhead-line">' +
+      '<button type="button" class="row-collapse" data-row-collapse="' + esc(key) + '" aria-expanded="' + !collapsed +
+      '" title="Collapse row">' + (collapsed ? "▸" : "▾") + "</button>" +
+      '<div class="name">' + nameCell + flags + "</div>" +
+      '<span class="rowhead-meta">' + esc(meta) + "</span>" +
+      goLiveChipHTML(p) +
+      '<button type="button" class="btn btn-ghost btn-sm project-menu-btn" data-project-menu-btn="' + esc(p.id) + '">Project menu</button>' +
+      "</div></div>";
   }
 
   function renderBoard() {
@@ -1160,11 +1599,16 @@
       '<button type="button" data-group="project" aria-pressed="' + !ui.byPerson + '">By project</button>' +
       '<button type="button" data-group="person" aria-pressed="' + ui.byPerson + '">By person</button></div>' +
       '<label>Dev <select id="dev-filter">' + devOpts + "</select></label>" +
+      '<label>Build order <select id="build-row-sort">' +
+      '<option value="default"' + (ui.buildRowSort === "default" ? " selected" : "") + ">Default</option>" +
+      '<option value="name"' + (ui.buildRowSort === "name" ? " selected" : "") + ">Project name</option>" +
+      '<option value="goLive"' + (ui.buildRowSort === "goLive" ? " selected" : "") + ">Soonest go-live</option>" +
+      '<option value="pic"' + (ui.buildRowSort === "pic" ? " selected" : "") + ">PIC</option></select></label>" +
       '<button type="button" class="btn btn-ghost" id="new-project">New project</button>' +
       '<button type="button" class="btn btn-ghost simulate-jira-sync" id="simulate-jira-sync" title="Mockup only: cycles sample Jira status changes on demo tickets (F04).">Simulate Jira sync</button>' +
       '<span class="note">Stuck after ' + S.settings.stuckDays + ' days in a stage <span class="tbc">7 days: to confirm</span></span>' +
       "</div>" +
-      '<div class="board-wrap">' + boardHTML() + "</div>";
+      '<div class="board-wrap">' + boardStripsHTML() + boardHTML() + "</div>";
     wireBoard();
   }
 
@@ -1173,6 +1617,33 @@
       b.addEventListener("click", function () { ui.byPerson = b.dataset.group === "person"; render(); });
     });
     $("#dev-filter").addEventListener("change", function (e) { ui.devFilter = e.target.value; render(); });
+    var sortSel = $("#build-row-sort");
+    if (sortSel) sortSel.addEventListener("change", function (e) { ui.buildRowSort = e.target.value; render(); });
+
+    wireBoardStrips();
+
+    $all("[data-row-collapse]").forEach(function (btn) {
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var key = btn.getAttribute("data-row-collapse");
+        if (ui.collapsedRows[key]) delete ui.collapsedRows[key];
+        else ui.collapsedRows[key] = true;
+        render();
+      });
+    });
+    $all("[data-project-menu-btn]").forEach(function (btn) {
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var p = project(btn.getAttribute("data-project-menu-btn"));
+        if (p) showProjectMenu(btn, p);
+      });
+    });
+    $all(".went-live-earlier").forEach(function (btn) {
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        openProject(btn.getAttribute("data-went-live-project"), "board");
+      });
+    });
 
     $all(".card").forEach(function (el) {
       el.addEventListener("click", function (e) {
@@ -1222,6 +1693,44 @@
     if (np) np.addEventListener("click", openNewProjectDialog);
     wireProjectControls($("#board"));
     wireTodoInserts($(".board-wrap"));
+  }
+
+  function wireBoardStrips() {
+    $all("[data-attention-expand]").forEach(function (btn) {
+      btn.addEventListener("click", function () { ui.attentionExpanded = true; render(); });
+    });
+    $all("[data-coming-expand]").forEach(function (btn) {
+      btn.addEventListener("click", function () { ui.comingUpExpanded = true; render(); });
+    });
+    $all("[data-strip-collapse]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var which = btn.getAttribute("data-strip-collapse");
+        if (which === "attention") ui.attentionCollapsed = !ui.attentionCollapsed;
+        if (which === "coming") ui.comingUpCollapsed = !ui.comingUpCollapsed;
+        render();
+      });
+    });
+    $all(".strip-action").forEach(function (btn) {
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var act = btn.getAttribute("data-attention-action");
+        if (act === "card") openCard(btn.getAttribute("data-card-id"));
+        else if (act === "my-work") {
+          ui.myWorkDev = btn.getAttribute("data-user-id");
+          ui.screen = "my-work";
+          render();
+        } else if (act === "check-sheet") {
+          toast(btn.getAttribute("data-toast") || "Check this project in the Planning sheet.", "warn");
+        }
+      });
+    });
+    $all(".strip-row-btn[data-coming-open]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var open = btn.getAttribute("data-coming-open");
+        if (open === "project") openProject(btn.getAttribute("data-project-id"), "board");
+        else if (open === "card") openCard(btn.getAttribute("data-card-id"));
+      });
+    });
   }
 
   function showInfo(btn) {
@@ -1617,6 +2126,20 @@
     return out;
   }
 
+  function timelineProjectOutsideRange(p, range) {
+    var pl = p.planning;
+    if (!pl) return false;
+    var outside = false;
+    segments(pl).forEach(function (s) {
+      if (toDay(s.from.date) < range.start || toDay(s.to.date) > range.end) outside = true;
+    });
+    if (pl.goLive && pl.goLive.date) {
+      var g = toDay(pl.goLive.date);
+      if (g < range.start || g > range.end) outside = true;
+    }
+    return outside;
+  }
+
   function renderTimeline() {
     var withPlanning = S.projects.filter(function (p) { return p.planning; });
     var filtered = withPlanning.filter(function (p) { return !ui.tlPic || (p.pics || []).indexOf(ui.tlPic) !== -1; });
@@ -1670,14 +2193,26 @@
         var checks = checkDate(pl);
         if (checks.length) { tags += '<span class="tl-tag check" style="left:' + tagX + 'px" title="' + esc(checks.join(". ")) + '">Check date</span>'; tagX += 90; }
         unparsed(pl).forEach(function (u) { tags += '<span class="tl-tag text" style="left:' + tagX + 'px">' + esc(u) + "</span>"; tagX += 140; });
+        var goMarker = "";
+        if (pl.goLive && pl.goLive.date) {
+          var gx = x(pl.goLive.date);
+          var glTip = "Go Live " + (pl.goLive.raw || fmt(pl.goLive.date, true));
+          goMarker = '<div class="tl-go-live-marker" style="left:' + gx + 'px" title="' + esc(glTip) + '"><span>Go Live</span></div>';
+        }
 
         rows.push('<div class="tl-name"><div class="name">' + projectOpenBtn(p) + '</div><div class="meta">' + esc(picNames(p)) +
           (checks.length ? ' <span class="tbc" title="' + esc(checks.join(". ")) + '">Check date</span>' : "") + "</div></div>");
-        rows.push('<div class="tl-track" style="width:' + width + 'px">' + gridLines + bars + tags + "</div>");
+        rows.push('<div class="tl-track" style="width:' + width + 'px">' + gridLines + bars + goMarker + tags + "</div>");
       });
     });
 
     var todayLine = '<div class="today" style="left:' + (250 + x(S.meta.today)) + 'px"><span>Today ' + esc(fmt(S.meta.today)) + "</span></div>";
+
+    var outsideTimeline = drawn.filter(function (p) { return timelineProjectOutsideRange(p, range); }).length;
+    var edgeNote = outsideTimeline
+      ? '<p class="tl-edge-note" role="note">' + outsideTimeline + " project" +
+        (outsideTimeline === 1 ? "" : "s") + " extend outside this chart — scroll horizontally (D51).</p>"
+      : "";
 
     var picOpts = '<option value="">All PICs</option>' + people()
       .map(function (u) { return '<option value="' + esc(u.id) + '"' + (ui.tlPic === u.id ? " selected" : "") + ">" + esc(u.name) + "</option>"; }).join("");
@@ -1691,6 +2226,7 @@
       "</div>" +
       '<p class="toolbar note" style="padding-top:0;margin:0">From the Planning tab, ' + esc(S.meta.planningRead || "") +
       ". Pilot has no dates in the Planning tab, so it shows as a label.</p>" +
+      edgeNote +
       '<div class="tl-wrap"><div class="tl" style="width:' + (250 + width) + 'px">' + rows.join("") + todayLine + "</div></div>" +
       '<section class="nodates"><h2>No dates to draw (' + noDates.length + ")</h2><ul>" +
       noDates.map(function (p) {
@@ -2044,6 +2580,7 @@
     });
     $("#reset").addEventListener("click", function () {
       reset();
+      resetBoardViewState();
       ui.screen = "board";
       ui.projectId = "";
       ui.projectReturn = "board";

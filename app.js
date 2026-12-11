@@ -145,7 +145,8 @@
     users: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
     terminal: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19h8"/><path d="m6 17 4-4-4-4"/><rect width="20" height="16" x="2" y="4" rx="2"/></svg>',
     settings: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>',
-    shield: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>'
+    shield: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>',
+    "message-circle": '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg>'
   };
 
   function icon(name) { return ICONS[name] || ""; }
@@ -1239,6 +1240,101 @@
     return '<span class="key" data-jira-key="' + esc(key) + '" data-tip="Open in Jira">' + esc(key) + "</span>";
   }
 
+  function jiraCommentTimeMs(at) {
+    var s = String(at == null ? "" : at);
+    if (!s) return NaN;
+    if (s.length <= 10) return Date.parse(s + "T23:59:59.000Z");
+    if (s.indexOf("T") === -1) return Date.parse(s + "T12:00:00.000Z");
+    return Date.parse(s);
+  }
+
+  function jiraNewestCommentAt(c) {
+    if (!c.jira || !c.jira.comments || !c.jira.comments.length) return null;
+    var best = null;
+    var bestMs = -Infinity;
+    c.jira.comments.forEach(function (m) {
+      var ms = jiraCommentTimeMs(m.at);
+      if (!isNaN(ms) && ms > bestMs) {
+        bestMs = ms;
+        best = m.at;
+      }
+    });
+    return best;
+  }
+
+  // Unread Jira comments use jira.ownerLastReadAt (F21). Only the ticket owner clears it by opening the card.
+  function ticketHasUnreadJiraComments(c) {
+    if (c.kind !== "ticket" || !c.owner || !c.jira) return false;
+    var comments = c.jira.comments || [];
+    if (!comments.length) return false;
+    var newest = jiraNewestCommentAt(c);
+    if (!newest) return false;
+    var readAt = c.jira.ownerLastReadAt;
+    if (readAt == null || readAt === "") return true;
+    return jiraCommentTimeMs(newest) > jiraCommentTimeMs(readAt);
+  }
+
+  function showNewJiraCommentMarker(c) {
+    return ticketHasUnreadJiraComments(c) && c.owner === ui.viewer;
+  }
+
+  function markJiraCommentsReadByOwner(c) {
+    if (c.kind !== "ticket" || !c.jira || c.owner !== ui.viewer) return;
+    c.jira.ownerLastReadAt = jiraNewestCommentAt(c) || S.meta.today;
+  }
+
+  function jiraCommentTimeLabel(at) {
+    var s = String(at == null ? "" : at);
+    var datePart = fmt(at, true);
+    if (s.length > 10 && s.indexOf("T") !== -1) {
+      var m = /T(\d{2}):(\d{2})/.exec(s);
+      if (m) return datePart + " " + m[1] + ":" + m[2];
+    }
+    return datePart;
+  }
+
+  function jiraNewCommentMarkerHtml() {
+    return '<span class="jira-new-marker" role="status" aria-label="New comment in Jira">' +
+      icon("message-circle") + " New</span>";
+  }
+
+  function jiraKeyLineHtml(c) {
+    if (!c.jiraKey) return "";
+    var html = jiraKeyControl(c.jiraKey);
+    if (showNewJiraCommentMarker(c)) html += jiraNewCommentMarkerHtml();
+    return html;
+  }
+
+  function jiraFromJiraFieldHtml(c) {
+    var j = c.jira;
+    if (!j) return "";
+    var parts = [];
+    parts.push("<p>" + esc(j.description || "") + "</p>");
+    var comments = (j.comments || []).slice().sort(function (a, b) {
+      return jiraCommentTimeMs(b.at) - jiraCommentTimeMs(a.at);
+    });
+    if (!comments.length) {
+      parts.push('<p class="hint">No comments in Jira yet.</p>');
+    } else {
+      parts.push('<ul class="jira-comments">');
+      comments.slice(0, 5).forEach(function (m) {
+        var row = '<span class="jira-comment-meta">' + esc(m.author) + " · " + esc(jiraCommentTimeLabel(m.at)) +
+          "</span><p>" + esc(m.body) + "</p>";
+        if (m.attachment && c.jiraKey) {
+          row += '<button type="button" class="btn btn-ghost jira-attach key" data-jira-key="' + esc(c.jiraKey) +
+            '">View attachment in Jira</button>';
+        }
+        parts.push("<li>" + row + "</li>");
+      });
+      parts.push("</ul>");
+      if (comments.length > 5 && c.jiraKey) {
+        parts.push('<p class="hint"><span class="key" data-jira-key="' + esc(c.jiraKey) +
+          '" data-tip="Open in Jira">Open in Jira</span> for older comments.</p>');
+      }
+    }
+    return '<div class="field"><span>From Jira</span><div class="ro">' + parts.join("") + "</div></div>";
+  }
+
   function addCardDateLinksFields() {
     var typeOpts = '<option value="">No date</option>' + DATE_TYPES.map(function (t) {
       return '<option value="' + esc(t) + '">' + esc(t) + "</option>";
@@ -2047,7 +2143,7 @@
       parts.push('<div class="proj">' + esc(where) + "</div>");
     }
     if (c.jiraKey) {
-      parts.push('<div class="row"><span></span>' + jiraKeyControl(c.jiraKey) + "</div>");
+      parts.push('<div class="row jira-key-row"><span></span>' + jiraKeyLineHtml(c) + "</div>");
     }
     var attParts = cardAttentionParts(c);
     if (attParts) {
@@ -2432,6 +2528,7 @@
   function openCard(id) {
     var c = card(id);
     if (!c) return;
+    if (c.kind === "ticket") markJiraCommentsReadByOwner(c);
     ui.drawerSystemId = "";
     ui.drawerCardId = id;
     var p = project(c.projectId);
@@ -2530,8 +2627,7 @@
       (autoUnplanned ? ' <span class="hint">(automatic for tickets and urgent cards)</span>' : "") + "</label>" +
       '<label class="field"><span>Notes</span><textarea id="f-notes">' + esc(c.notes || "") + "</textarea></label>" +
       linksField +
-      (c.kind === "ticket" && c.jira ? '<div class="field"><span>From Jira</span><div class="ro">' + esc(c.jira.description || "") +
-        (c.jira.comments || []).map(function (m) { return '<p class="hint">' + esc(m) + "</p>"; }).join("") + "</div></div>" : "") +
+      (c.kind === "ticket" ? jiraFromJiraFieldHtml(c) : "") +
       '<div class="field"><span>Activity</span><ul class="activity">' + (c.activity || []).map(function (a) {
         return "<li><time>" + esc(fmt(a.when)) + "</time>" + esc(a.text) + "</li>";
       }).join("") + "</ul></div>";
@@ -2702,6 +2798,7 @@
       log(c, userName(ui.viewer) + " unticked Urgent");
       render(); openCard(c.id);
     });
+    render();
   }
 
   // ---------- Timeline (F14) ----------
@@ -3203,6 +3300,16 @@
     logJira(c, label || ("Status → " + nextStatus), logOpts);
   }
 
+  function applyJiraComment(c, comment, label) {
+    if (c.kind !== "ticket" || !comment || !comment.id) return;
+    if (!c.jira) c.jira = { description: "", comments: [], ownerLastReadAt: null };
+    c.jira.comments = c.jira.comments || [];
+    if (c.jira.comments.some(function (m) { return m.id === comment.id; })) return;
+    c.jira.comments.push(comment);
+    c.jiraUpdated = S.meta.today;
+    logJira(c, label || "New Jira comment");
+  }
+
   function simulateJiraSync() {
     var demo = S.meta && S.meta.jiraSyncDemo;
     var steps = demo && demo.steps;
@@ -3216,7 +3323,12 @@
       toast("Sync demo ticket isn’t in the mockup data.");
       return;
     }
-    applyJiraStatus(c, step.jiraStatus, step.label);
+    if (step.comment) applyJiraComment(c, step.comment, step.label);
+    else if (step.jiraStatus) applyJiraStatus(c, step.jiraStatus, step.label);
+    else {
+      toast("Sync demo step has nothing to apply.");
+      return;
+    }
     ui.jiraSyncStep++;
     ui.jiraSyncMockMinutes += 1;
     var mins = 10 * 60 + 32 + ui.jiraSyncMockMinutes;
@@ -3250,7 +3362,7 @@
     opts = opts || {};
     var sys = c.systemId && system(c.systemId) ? system(c.systemId).name : "Unlinked";
     var urg = c.urgent ? '<span class="badge urgent">' + icon("alert") + " Urgent</span>" : "";
-    var key = c.jiraKey ? '<span class="key" data-jira-key="' + esc(c.jiraKey) + '">' + esc(c.jiraKey) + "</span>" : "";
+    var key = jiraKeyLineHtml(c);
     var cells = "<td>" + esc(c.title) + " " + urg + "</td><td>" + key + "</td><td>" + esc(sys) + "</td>";
     if (opts.showSection) cells += "<td>" + esc(ticketSectionLabel(c)) + "</td>";
     if (opts.showOwner) cells += "<td>" + esc(ticketDisplayOwner(c)) + "</td>";
@@ -3601,7 +3713,7 @@
     open.sort(function (a, b) { return (a.jiraKey || a.title).localeCompare(b.jiraKey || b.title); });
     closed.sort(function (a, b) { return toDay(b.closedAt) - toDay(a.closedAt); });
     var openRows = open.map(function (c) {
-      var key = c.jiraKey ? esc(c.jiraKey) : "—";
+      var key = c.jiraKey ? jiraKeyLineHtml(c) : "—";
       return '<tr class="dt-row-click" data-card="' + esc(c.id) + '"><td>' + key + "</td><td>" + esc(c.title) +
         "</td><td>" + esc(c.jiraStatus) + "</td><td>" + esc(ticketDisplayOwner(c)) + "</td><td>" +
         esc(ticketQueueAgeLabel(c)) + "</td></tr>";
@@ -3611,7 +3723,8 @@
         openRows + "</tbody></table>"
       : '<p class="hint">No open linked tickets.</p>';
     var closedRows = closed.map(function (c) {
-      return '<tr class="dt-row-click" data-card="' + esc(c.id) + '"><td>' + esc(c.jiraKey || "—") + "</td><td>" +
+      var key = c.jiraKey ? jiraKeyLineHtml(c) : "—";
+      return '<tr class="dt-row-click" data-card="' + esc(c.id) + '"><td>' + key + "</td><td>" +
         esc(c.title) + "</td><td>" + esc(fmt(c.closedAt)) + "</td></tr>";
     }).join("");
     var closedBlk = closed.length
@@ -4725,6 +4838,23 @@
 
       reset();
       clearToasts();
+      var t3 = card("t3");
+      var before = t3 && t3.jira ? t3.jira.comments.length : 0;
+      ui.jiraSyncStep = 4;
+      simulateJiraSync();
+      var afterFirst = t3.jira.comments.length;
+      simulateJiraSync();
+      var afterSecond = t3.jira.comments.length;
+      results.push({
+        id: "comment-step",
+        before: before,
+        afterFirst: afterFirst,
+        afterSecond: afterSecond,
+        toast: toastText()
+      });
+
+      reset();
+      clearToasts();
       return results;
     };
 
@@ -4735,6 +4865,14 @@
         }
         if (r.id === "bad-card" && r.toast.indexOf("isn\u2019t in the mockup data") === -1) {
           window.__mockupVerify.errors.push("jira-sync-guard bad-card: unexpected toast");
+        }
+        if (r.id === "comment-step") {
+          if (r.afterFirst !== r.before + 1) {
+            window.__mockupVerify.errors.push("jira-sync-guard comment-step: expected one new comment");
+          }
+          if (r.afterSecond !== r.afterFirst) {
+            window.__mockupVerify.errors.push("jira-sync-guard comment-step: duplicate comment on repeat");
+          }
         }
       });
     }

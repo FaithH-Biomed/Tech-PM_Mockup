@@ -65,6 +65,7 @@
     myWorkDev: "",
     standupDevFilter: "",
     standupSinceOverride: "",
+    reportsSinceOverride: "",
     standupPresent: false,
     themeMode: "system",
     buildRowSort: "default",
@@ -119,7 +120,7 @@
     tickets: "Sample Jira queue and systems (F05)",
     timeline: "Planning dates from the Technical Update sheet (F14)",
     standup: "Snapshot since the last standup (F11)",
-    reports: "Export views — not built yet (F20)"
+    reports: "Retro metrics since the last retro (F20)"
   };
   var pendingDeleteUndo = null;
 
@@ -310,7 +311,9 @@
   }
 
   function isIsoDate(s) {
-    return /^\d{4}-\d{2}-\d{2}$/.test(s);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+    var d = new Date(s + "T00:00:00Z");
+    return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
   }
 
   function dateControlHtml(opts) {
@@ -585,6 +588,14 @@
   function isPending(stage) { return PENDING.indexOf(stage) !== -1; }
 
   function ageDays(c) { return today() - toDay(c.enteredStage); }
+
+  // F18 / F20: tickets and urgent cards count as unplanned; others use the tick box.
+  function cardIsAutoUnplanned(c) {
+    return c.kind === "ticket" || !!c.urgent;
+  }
+  function cardIsUnplanned(c) {
+    return cardIsAutoUnplanned(c) || !!c.unplanned;
+  }
   function isStuck(c) {
     if (COUNTED_FOR_STUCK.indexOf(c.stage) === -1) return false;
     if (c.kind === "ticket" && !c.pickedUp) return false;
@@ -674,9 +685,16 @@
     return true;
   }
 
-  function log(c, text) {
+  function log(c, text, opts) {
     c.activity = c.activity || [];
-    c.activity.unshift({ when: S.meta.today, who: ui.viewer, text: text });
+    var entry = { when: S.meta.today, who: ui.viewer, text: text };
+    if (opts) {
+      if (opts.when) entry.when = opts.when;
+      if (opts.who) entry.who = opts.who;
+      if (opts.from != null) entry.from = opts.from;
+      if (opts.to != null) entry.to = opts.to;
+    }
+    c.activity.unshift(entry);
   }
 
   // ---------- Projects (F02, F07, D45, D46) ----------
@@ -860,9 +878,8 @@
     return [
       { id: "open", label: "Open tasks and tickets closed or handed off", detailHtml: openHtml, auto: true },
       { id: "uat", label: uatChecklistLabel(p), needsDetail: true },
-      { id: "tickets", label: "Tickets queue system and owner ready", needsDetail: true },
-      { id: "planning", label: "Planning dates still accurate", needsDetail: true },
-      { id: "retro", label: "Retro notes captured", needsDetail: true }
+      { id: "live", label: "Live", needsDetail: true },
+      { id: "production", label: "Checked in production with a real user", needsDetail: true }
     ];
   }
 
@@ -1399,7 +1416,8 @@
     else c.waitingOn = null;
     var mover = userName(ui.viewer);
     log(c, mover + " moved it from " + from + " to " + stage +
-      (c.owner && c.owner !== ui.viewer ? " (" + userName(c.owner) + "’s card)" : ""));
+      (c.owner && c.owner !== ui.viewer ? " (" + userName(c.owner) + "’s card)" : ""),
+      { from: from, to: stage });
   }
 
   function afterMove(c) {
@@ -2463,7 +2481,7 @@
         '<fieldset class="field opts" id="f-helpers"><legend>Helpers (optional)</legend>' + helperBoxes + "</fieldset>";
     }
 
-    var auto = c.kind === "ticket" || c.urgent;
+    var autoUnplanned = cardIsAutoUnplanned(c);
     var dateField;
     if (c.kind === "ticket") {
       dateField = c.date ? '<div class="field"><span>Date</span><div class="ro">' + esc(c.date.type) + " " +
@@ -2507,8 +2525,9 @@
         (c.waitingOn.name ? " (" + esc(c.waitingOn.name) + ")" : "") + "</div></div>" : "") +
       '<label class="check"><input type="checkbox" id="f-urgent"' + (c.urgent ? " checked" : "") + "> Urgent" +
       ' <span class="hint">(any dev, logged, following the urgent policy)</span></label>' +
-      '<label class="check"><input type="checkbox" id="f-unplanned"' + (auto || c.unplanned ? " checked" : "") + (auto ? " disabled" : "") + "> Unplanned" +
-      (auto ? ' <span class="hint">(automatic for tickets and urgent cards)</span>' : "") + "</label>" +
+      '<label class="check"><input type="checkbox" id="f-unplanned"' + (cardIsUnplanned(c) ? " checked" : "") +
+      (autoUnplanned ? " disabled" : "") + "> Unplanned" +
+      (autoUnplanned ? ' <span class="hint">(automatic for tickets and urgent cards)</span>' : "") + "</label>" +
       '<label class="field"><span>Notes</span><textarea id="f-notes">' + esc(c.notes || "") + "</textarea></label>" +
       linksField +
       (c.kind === "ticket" && c.jira ? '<div class="field"><span>From Jira</span><div class="ro">' + esc(c.jira.description || "") +
@@ -3149,9 +3168,14 @@
 
   // ---------- Jira sync (mockup demo, F04, D40) ----------
 
-  function logJira(c, text) {
+  function logJira(c, text, opts) {
     c.activity = c.activity || [];
-    c.activity.unshift({ when: S.meta.today, who: "jira", text: text });
+    var entry = { when: S.meta.today, who: "jira", text: text };
+    if (opts) {
+      if (opts.from != null) entry.from = opts.from;
+      if (opts.to != null) entry.to = opts.to;
+    }
+    c.activity.unshift(entry);
   }
 
   function applyJiraPickupRules(c, nextStatus) {
@@ -3161,9 +3185,11 @@
 
   function applyJiraStageFromStatus(c) {
     var stage = JIRA_STATUS_STAGE[c.jiraStatus];
-    if (!stage || stage === c.stage) return;
+    if (!stage || stage === c.stage) return null;
+    var from = c.stage;
     c.stage = stage;
     c.enteredStage = S.meta.today;
+    return { from: from, to: stage };
   }
 
   function applyJiraStatus(c, nextStatus, label) {
@@ -3172,8 +3198,9 @@
     c.jiraUpdated = S.meta.today;
     if (nextStatus === "Dropped" && !c.closedAt) c.closedAt = S.meta.today;
     applyJiraPickupRules(c, nextStatus);
-    applyJiraStageFromStatus(c);
-    logJira(c, label || ("Status → " + nextStatus));
+    var move = applyJiraStageFromStatus(c);
+    var logOpts = move ? { from: move.from, to: move.to } : null;
+    logJira(c, label || ("Status → " + nextStatus), logOpts);
   }
 
   function simulateJiraSync() {
@@ -4191,7 +4218,309 @@
     wireStandup();
   }
 
-  // ---------- Overview & Reports stubs ----------
+  // ---------- Reports (F20) ----------
+
+  function reportsSinceIso() {
+    return (S.meta && S.meta.lastRetro) ? S.meta.lastRetro : S.meta.today;
+  }
+
+  function effectiveReportsSinceIso() {
+    var o = (ui.reportsSinceOverride || "").trim();
+    if (o && isIsoDate(o)) return o;
+    return reportsSinceIso();
+  }
+
+  function effectiveReportsSinceDay() {
+    return toDay(effectiveReportsSinceIso());
+  }
+
+  function reportsPeriodEndDay() {
+    return toDay(S.meta.today);
+  }
+
+  function reportsPeriodCaption() {
+    var since = effectiveReportsSinceIso();
+    var end = S.meta.today;
+    var custom = (ui.reportsSinceOverride || "").trim();
+    if (custom && isIsoDate(custom)) {
+      return "From " + fmt(since, true) + " to " + fmt(end, true);
+    }
+    return fmt(since, true) + " to " + fmt(end, true) + " (since last retro)";
+  }
+
+  function activityEntriesChrono(c) {
+    return (c.activity || []).slice().reverse();
+  }
+
+  function activityMoveTo(e) {
+    if (e.to) return e.to;
+    var m = MOVE_RE.exec(e.text || "");
+    return m ? m[2].trim() : null;
+  }
+
+  // F20: Live completion day — earliest activity move to Live, else enteredStage.
+  function liveCompletedDay(c) {
+    if (c.stage !== "Live") return null;
+    var chrono = activityEntriesChrono(c);
+    var liveDay = null;
+    var i;
+    for (i = 0; i < chrono.length; i++) {
+      if (activityMoveTo(chrono[i]) === "Live") {
+        var d = toDay(chrono[i].when);
+        if (liveDay === null || d < liveDay) liveDay = d;
+      }
+    }
+    if (liveDay !== null) return liveDay;
+    return toDay(c.enteredStage);
+  }
+
+  function workingOnStartDay(c) {
+    var chrono = activityEntriesChrono(c);
+    var start = null;
+    var i;
+    for (i = 0; i < chrono.length; i++) {
+      if (activityMoveTo(chrono[i]) === "Working on") {
+        var d = toDay(chrono[i].when);
+        if (start === null || d < start) start = d;
+      }
+    }
+    return start;
+  }
+
+  function finishedInReportsPeriod(c) {
+    if (c.stage !== "Live") return false;
+    var since = effectiveReportsSinceDay();
+    var end = reportsPeriodEndDay();
+    var d = liveCompletedDay(c);
+    return d !== null && d >= since && d <= end;
+  }
+
+  function droppedInReportsPeriod(c) {
+    if (c.kind !== "ticket" || c.stage === "Live") return false;
+    if (!c.closedAt) return false;
+    var since = effectiveReportsSinceDay();
+    var end = reportsPeriodEndDay();
+    var d = toDay(c.closedAt);
+    return d >= since && d <= end;
+  }
+
+  function medianOf(nums) {
+    if (!nums.length) return null;
+    var s = nums.slice().sort(function (a, b) { return a - b; });
+    var mid = Math.floor(s.length / 2);
+    if (s.length % 2) return s[mid];
+    return (s[mid - 1] + s[mid]) / 2;
+  }
+
+  function isoWeekKey(dayNum) {
+    var iso = fromDay(dayNum);
+    var d = new Date(iso + "T12:00:00Z");
+    d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
+    var year = d.getUTCFullYear();
+    var jan1 = new Date(Date.UTC(year, 0, 1));
+    var week = Math.ceil((((d - jan1) / 86400000) + 1) / 7);
+    return year + "-W" + (week < 10 ? "0" : "") + week;
+  }
+
+  function reportsUrgentRows() {
+    var since = effectiveReportsSinceDay();
+    var endDay = reportsPeriodEndDay();
+    var rows = [];
+    S.cards.forEach(function (c) {
+      var chrono = activityEntriesChrono(c);
+      var flagAt = null;
+      var flagWho = null;
+      var i;
+      for (i = 0; i < chrono.length; i++) {
+        var e = chrono[i];
+        if (/ticked Urgent/i.test(e.text)) {
+          flagAt = toDay(e.when);
+          flagWho = e.who;
+        } else if (/unticked Urgent/i.test(e.text) && flagAt !== null) {
+          if (flagAt >= since) {
+            rows.push({
+              card: c,
+              who: flagWho,
+              start: fromDay(flagAt),
+              end: e.when,
+              days: toDay(e.when) - flagAt
+            });
+          }
+          flagAt = null;
+        }
+      }
+      if (flagAt !== null && flagAt >= since) {
+        rows.push({
+          card: c,
+          who: flagWho,
+          start: fromDay(flagAt),
+          end: fromDay(endDay),
+          days: endDay - flagAt,
+          open: true
+        });
+      }
+    });
+    rows.sort(function (a, b) { return toDay(b.start) - toDay(a.start); });
+    return rows;
+  }
+
+  function reportsDoneGapProjects() {
+    var since = effectiveReportsSinceDay();
+    var end = reportsPeriodEndDay();
+    return S.projects.filter(function (p) {
+      var cl = p.doneChecklist;
+      if (!cl || !cl.completedAt) return false;
+      var d = toDay(cl.completedAt);
+      if (d < since || d > end) return false;
+      return (cl.items || []).some(function (it) { return !it.checked; });
+    });
+  }
+
+  function reportsCycleBuild(kind) {
+    var cards = S.cards.filter(function (c) {
+      return c.kind === kind && finishedInReportsPeriod(c);
+    });
+    var skipped = 0;
+    var timed = [];
+    var list = [];
+    cards.forEach(function (c) {
+      var endD = liveCompletedDay(c);
+      var wip = workingOnStartDay(c);
+      if (wip === null) {
+        skipped++;
+        list.push({ card: c, skipped: true, days: null });
+      } else {
+        var days = endD - wip;
+        timed.push({ card: c, days: days, owner: c.owner });
+        list.push({ card: c, skipped: false, days: days });
+      }
+    });
+    return { cards: cards, skipped: skipped, timed: timed, list: list };
+  }
+
+  function reportsCycleMedianFor(timed, ownerId) {
+    var nums = timed.filter(function (r) {
+      return ownerId ? r.owner === ownerId : true;
+    }).map(function (r) { return r.days; });
+    return medianOf(nums);
+  }
+
+  function reportsCycleMediansHtml(kind, label) {
+    var built = reportsCycleBuild(kind);
+    var teamMed = reportsCycleMedianFor(built.timed, null);
+    var teamN = built.timed.length;
+    var devRows = people().map(function (u) {
+      var n = built.timed.filter(function (r) { return r.owner === u.id; }).length;
+      if (!n) return "";
+      var med = reportsCycleMedianFor(built.timed, u.id);
+      return "<li><strong>" + esc(u.name) + "</strong> <span class=\"tabular-nums\">" +
+        (med != null ? med + "d" : "—") + " (n=" + n + ")</span></li>";
+    }).join("");
+    var listRows = built.list.map(function (row) {
+      var c = row.card;
+      var sub = c.jiraKey ? c.jiraKey + " · " : "";
+      var daysTxt = row.skipped ? "skipped Working on" : row.days + "d";
+      return "<tr><td>" + esc(sub + c.title) + "</td><td>" + esc(userName(c.owner)) +
+        '</td><td class="tabular-nums">' + esc(daysTxt) + "</td></tr>";
+    }).join("");
+    var teamTxt = teamMed != null ? teamMed + "d (n=" + teamN + ")" : "— (n=0)";
+    return '<h3>' + esc(label) + "</h3>" +
+      '<p class="hint">Team median: <span class="tabular-nums">' + esc(teamTxt) + "</span>. " +
+      'Skipped Working on: <span class="tabular-nums">' + built.skipped + "</span>.</p>" +
+      (devRows ? "<ul>" + devRows + "</ul>" : '<p class="hint">No medians per dev.</p>') +
+      '<details class="reports-details"><summary>Per-card cycle times (' + built.cards.length + ")</summary>" +
+      '<table class="reports-table"><thead><tr><th>Card</th><th>Owner</th><th>Days</th></tr></thead><tbody>' +
+      (listRows || '<tr><td colspan="3">None finished in this period.</td></tr>') + "</tbody></table></details>";
+  }
+
+  function reportsUnplannedHtml() {
+    var rows = people().map(function (u) {
+      var finished = S.cards.filter(function (c) {
+        return c.owner === u.id && finishedInReportsPeriod(c);
+      });
+      var unpl = finished.filter(cardIsUnplanned);
+      var pct = finished.length ? Math.round((unpl.length / finished.length) * 100) : null;
+      return "<tr><td>" + esc(u.name) + '</td><td class="tabular-nums">' + finished.length +
+        '</td><td class="tabular-nums">' + unpl.length + '</td><td class="tabular-nums">' +
+        (pct === null ? "—" : pct + "%") + "</td></tr>";
+    }).join("");
+    return '<table class="reports-table"><thead><tr><th>Dev</th><th>Finished</th><th>Unplanned</th><th>Share</th></tr></thead><tbody>' +
+      rows + "</tbody></table>";
+  }
+
+  function reportsThroughputHtml() {
+    var weeks = {};
+    S.cards.forEach(function (c) {
+      if (!finishedInReportsPeriod(c)) return;
+      var wk = isoWeekKey(liveCompletedDay(c));
+      if (!weeks[wk]) weeks[wk] = { task: 0, ticket: 0 };
+      if (c.kind === "task") weeks[wk].task++;
+      else weeks[wk].ticket++;
+    });
+    var keys = Object.keys(weeks).sort();
+    if (!keys.length) {
+      return '<p class="hint">No cards reached Live in this period.</p>';
+    }
+    var body = keys.map(function (k) {
+      return "<tr><td>" + esc(k) + '</td><td class="tabular-nums">' + weeks[k].task +
+        '</td><td class="tabular-nums">' + weeks[k].ticket + "</td></tr>";
+    }).join("");
+    return '<table class="reports-table"><thead><tr><th>Week</th><th>Tasks</th><th>Tickets</th></tr></thead><tbody>' +
+      body + "</tbody></table>";
+  }
+
+  function reportsUrgentHtml() {
+    var rows = reportsUrgentRows();
+    if (!rows.length) {
+      return '<p class="hint">No urgent flags in this period.</p>';
+    }
+    return "<ul>" + rows.map(function (r) {
+      var c = r.card;
+      var title = esc(c.title) + (c.jiraKey ? " <small>(" + esc(c.jiraKey) + ")</small>" : "");
+      var dur = r.days + "d" + (r.open ? " (still urgent)" : "");
+      return "<li>" + title + " — flagged by " + esc(userName(r.who)) + " on " + esc(fmt(r.start, true)) +
+        ", " + esc(dur) + "</li>";
+    }).join("") + "</ul>";
+  }
+
+  function reportsStuckHtml() {
+    var cards = S.cards.filter(isStuck);
+    if (!cards.length) {
+      return '<p class="hint">No stuck cards right now.</p>';
+    }
+    return "<ul>" + cards.map(function (c) {
+      return "<li><strong>" + esc(c.title) + "</strong> — " + esc(userName(c.owner)) + ", " +
+        esc(c.stage) + ", " + ageDays(c) + "d</li>";
+    }).join("") + "</ul>";
+  }
+
+  function reportsDoneGapsHtml() {
+    var gaps = reportsDoneGapProjects();
+    var since = effectiveReportsSinceIso();
+    if (!gaps.length) {
+      return '<p class="hint">No projects completed with unticked items since ' + esc(fmt(since, true)) + ".</p>" +
+        '<p class="hint">To see one, set From to 1 Oct (EV Charger) or complete Stock Take (Old) via the Done checklist (F07).</p>';
+    }
+    return "<ul>" + gaps.map(function (p) {
+      var unticked = (p.doneChecklist.items || []).filter(function (it) { return !it.checked; })
+        .map(function (it) { return it.label; }).join("; ");
+      return '<li><a href="#/work/project/' + esc(p.id) + '">' + esc(p.name) + "</a> — " + esc(unticked) + "</li>";
+    }).join("") + "</ul>";
+  }
+
+  function reportsDroppedCount() {
+    return S.cards.filter(droppedInReportsPeriod).length;
+  }
+
+  function wireReports() {
+    var root = $("#screen");
+    wireDateControl(root, function (v) {
+      ui.reportsSinceOverride = v;
+      render();
+    });
+  }
+
+  // ---------- Overview placeholder ----------
 
   function renderOverview() {
     setHeader("Overview", "Placeholder dashboard — metrics come from Kulify in the real app.",
@@ -4212,12 +4541,32 @@
   function renderReports() {
     setHeader("Work", WORK_TAB_DESC.reports, '<button type="button" class="btn btn-ghost" id="reset">Reset the mockup</button>');
     wireResetButton();
+    var droppedN = reportsDroppedCount();
     $("#screen").innerHTML =
-      '<div class="settings-card" style="margin:16px">' +
-      "<h2>Reports (F20)</h2><p class=\"hint\">Not built yet. Date range control for a future export:</p>" +
-      dateControlHtml({ id: "reports-since", label: "From (optional)" }) +
-      '<p class="hint" style="margin-top:12px">Full Reports tab stays disabled until the retro agrees scope.</p></div>';
-    wireDateControl($("#screen"));
+      '<div class="reports-page">' +
+      '<div class="settings-card reports-period">' +
+      "<h2>Reports (F20)</h2>" +
+      '<p class="hint">' + esc(reportsPeriodCaption()) + ".</p>" +
+      dateControlHtml({ id: "reports-since", value: ui.reportsSinceOverride || "", label: "From (optional)" }) +
+      "</div>" +
+      '<section class="settings-card reports-block" data-report="urgent"><h2>Urgent since this period</h2>' +
+      reportsUrgentHtml() + "</section>" +
+      '<section class="settings-card reports-block" data-report="stuck"><h2>Stuck cards</h2>' +
+      reportsStuckHtml() + "</section>" +
+      '<section class="settings-card reports-block" data-report="done-gaps"><h2>Done checklist gaps</h2>' +
+      reportsDoneGapsHtml() + "</section>" +
+      '<section class="settings-card reports-block" data-report="unplanned"><h2>Unplanned share</h2>' +
+      '<p class="hint">Share of finished cards (tasks and tickets together) that count as unplanned (F18).</p>' +
+      reportsUnplannedHtml() + "</section>" +
+      '<section class="settings-card reports-block" data-report="cycle-time"><h2>Cycle time</h2>' +
+      reportsCycleMediansHtml("task", "Tasks") +
+      reportsCycleMediansHtml("ticket", "Tickets") +
+      "</section>" +
+      '<section class="settings-card reports-block" data-report="throughput"><h2>Throughput per week</h2>' +
+      reportsThroughputHtml() +
+      '<p class="hint tabular-nums">Dropped in the period: ' + droppedN + " (excluded from cycle time and throughput).</p>" +
+      "</section></div>";
+    wireReports();
   }
 
   function wireResetButton() {

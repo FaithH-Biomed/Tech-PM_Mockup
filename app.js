@@ -25,6 +25,7 @@
   };
   var DATE_TYPES = ["Due", "Go-live", "Target"];
   var WAIT_CATS = ["Owner or stakeholder", "QA", "Users", "Client", "Management"];
+  var RECENTLY_CLOSED_DAYS = 14; // Tickets queue Recently closed (F05)
 
   // Stage meanings, from Requirements > Task stages
   var STAGE_INFO = {
@@ -72,7 +73,12 @@
     comingUpExpanded: false,
     comingUpCollapsed: false,
     collapsedRows: {},
-    ticketFilter: "all"
+    ticketFilter: "all",
+    ticketSystemFilter: "",
+    ticketOwnerFilter: "",
+    drawerSystemId: "",
+    jiraLastSyncedAt: "",
+    jiraSyncMockMinutes: 0
   };
 
   var tlWire = { onScroll: null, onResize: null, raf: 0, rangeStart: 0 };
@@ -81,6 +87,8 @@
     S = JSON.parse(JSON.stringify(ORIGINAL));
     if (!ui.viewer) ui.viewer = S.meta.defaultViewer || leadId();
     ui.jiraSyncStep = 0;
+    ui.jiraLastSyncedAt = "";
+    ui.jiraSyncMockMinutes = 0;
   }
 
   function resetBoardViewState() {
@@ -334,6 +342,7 @@
     var root = $("#panel-root");
     if (root) root.innerHTML = "";
     ui.drawerCardId = "";
+    ui.drawerSystemId = "";
   }
 
   function openPanel(spec) {
@@ -698,7 +707,78 @@
   function ensureSystemForProject(p) {
     ensureSystemsList();
     if (S.systems.some(function (s) { return s.projectId === p.id; })) return;
-    S.systems.push({ id: "sys-" + p.id, name: p.name, projectId: p.id });
+    var pics = p.pics || [];
+    S.systems.push({
+      id: "sys-" + p.id,
+      name: p.name,
+      projectId: p.id,
+      ownerId: pics[0] || null,
+      backupOwnerId: pics[1] || null,
+      changeLog: []
+    });
+  }
+
+  function systemOwnerName(s) {
+    return s.ownerId ? userName(s.ownerId) : "—";
+  }
+
+  function systemBackupName(s) {
+    return s.backupOwnerId ? userName(s.backupOwnerId) : "—";
+  }
+
+  function systemNameKey(name) {
+    return String(name || "").trim().toLowerCase();
+  }
+
+  function systemNameTaken(name, exceptId) {
+    var key = systemNameKey(name);
+    return (S.systems || []).some(function (s) {
+      return s.id !== exceptId && systemNameKey(s.name) === key;
+    });
+  }
+
+  function logSystem(s, text) {
+    s.changeLog = s.changeLog || [];
+    s.changeLog.unshift({ when: S.meta.today, who: ui.viewer, text: text });
+  }
+
+  function isRecentlyClosedTicket(c) {
+    if (!c || !c.closedAt) return false;
+    return today() - toDay(c.closedAt) <= RECENTLY_CLOSED_DAYS;
+  }
+
+  function ticketDisplayOwner(c) {
+    return c.owner ? userName(c.owner) : "Unassigned";
+  }
+
+  function ticketQueueAgeLabel(c) {
+    if (!c.pickedUp) {
+      var base = c.jiraUpdated ? today() - toDay(c.jiraUpdated) : ageDays(c);
+      return base + "d since update";
+    }
+    return ageDays(c) + "d in stage";
+  }
+
+  function ticketPassesToolbarFilters(c) {
+    var sysF = ui.ticketSystemFilter || "";
+    if (sysF) {
+      if (sysF === "__unlinked__") { if (c.systemId) return false; }
+      else if (c.systemId !== sysF) return false;
+    }
+    var ownF = ui.ticketOwnerFilter || "";
+    if (ownF) {
+      if (ownF === "__unassigned__") { if (c.owner) return false; }
+      else if (c.owner !== ownF) return false;
+    }
+    return true;
+  }
+
+  function jiraSyncHeaderActions() {
+    var last = ui.jiraLastSyncedAt
+      ? '<span class="hint jira-last-synced">Last synced ' + esc(ui.jiraLastSyncedAt) + "</span>"
+      : "";
+    return '<button type="button" class="btn btn-ghost sync-now" data-tip="Mockup only: runs sample Jira status steps from data.js (F04).">Sync now</button>' +
+      last + '<button type="button" class="btn btn-ghost" id="reset">Reset the mockup</button>';
   }
 
   // Last Mon or Thu before today (D03, F11 default window).
@@ -1241,8 +1321,22 @@
   function maybePickUpTicket(c, stage) {
     if (c.kind !== "ticket" || c.pickedUp || !isPickupStage(stage)) return;
     c.pickedUp = true;
-    c.owner = ui.viewer;
     log(c, userName(ui.viewer) + " picked up the ticket");
+  }
+
+  function canPickUp(c) {
+    return c.kind === "ticket" && !c.pickedUp && c.owner === ui.viewer && ticketOpen(c);
+  }
+
+  function pickUpTicket(c) {
+    if (!canPickUp(c)) return;
+    c.pickedUp = true;
+    c.stage = "Working on";
+    c.enteredStage = S.meta.today;
+    c.waitingOn = null;
+    log(c, userName(ui.viewer) + " picked up the ticket");
+    afterMove(c);
+    openCard(c.id);
   }
 
   // Ask "waiting on" when a card moves into a Pending stage (F09, D59 popover)
@@ -1286,6 +1380,7 @@
     var from = c.stage;
     c.stage = stage;
     c.enteredStage = S.meta.today;
+    if (c.kind === "ticket" && stage === "Live" && !c.closedAt) c.closedAt = S.meta.today;
     if (isPending(stage)) c.waitingOn = waiting;
     else c.waitingOn = null;
     var mover = userName(ui.viewer);
@@ -2092,9 +2187,7 @@
     var devOpts = '<option value="">All devs</option>' + people().map(function (u) {
       return '<option value="' + esc(u.id) + '"' + (ui.devFilter === u.id ? " selected" : "") + ">" + esc(u.name) + "</option>";
     }).join("");
-    setHeader("Work", WORK_TAB_DESC.board,
-      '<button type="button" class="btn btn-ghost simulate-jira-sync" data-tip="Mockup only: cycles sample Jira status changes on demo tickets (F04).">Simulate Jira sync</button>' +
-      '<button type="button" class="btn btn-ghost" id="reset">Reset the mockup</button>');
+    setHeader("Work", WORK_TAB_DESC.board, jiraSyncHeaderActions());
   wireResetButton();
     $("#screen").innerHTML =
       '<div class="toolbar">' +
@@ -2303,6 +2396,7 @@
   function openCard(id) {
     var c = card(id);
     if (!c) return;
+    ui.drawerSystemId = "";
     ui.drawerCardId = id;
     var p = project(c.projectId);
     var sys = system(c.systemId);
@@ -2310,7 +2404,11 @@
     var projField;
     var jiraStatusField = "";
     if (c.kind === "ticket") {
-      projField = '<div class="field"><span>System</span><div class="ro">' + esc(sys ? sys.name : "Unlinked") + "</div></div>";
+      var sysOpts = '<option value="">Unlinked</option>' + (S.systems || []).map(function (s) {
+        return '<option value="' + esc(s.id) + '"' + (c.systemId === s.id ? " selected" : "") + ">" + esc(s.name) + "</option>";
+      }).join("");
+      projField = '<label class="field"><span>System</span><select id="f-system">' + sysOpts + "</select>" +
+        '<span class="hint">Any dev can link an unlinked ticket to a system, and the change is logged.</span></label>';
       jiraStatusField = '<div class="field"><span>Jira status</span><div class="ro">' + esc(c.jiraStatus) + "</div></div>";
     } else {
       var opts = (c.urgent ? '<option value="">No project</option>' : "") +
@@ -2402,7 +2500,7 @@
       }).join("") + "</ul></div>";
     var panelFooter = c.kind === "task"
       ? '<button type="button" class="btn btn-ghost" id="panel-delete">' + icon("trash") + " Delete card</button>"
-      : "";
+      : (canPickUp(c) ? '<button type="button" class="btn btn-primary" id="panel-pick-up">Pick up</button>' : "");
     openPanel({
       title: c.title,
       subtitle: c.kind === "ticket" ? "Ticket" : "Task",
@@ -2412,6 +2510,18 @@
     });
     var delBtn = $("#panel-delete");
     if (delBtn) delBtn.addEventListener("click", function () { confirmDeleteCard(c); });
+    var pickBtn = $("#panel-pick-up");
+    if (pickBtn) pickBtn.addEventListener("click", function () { pickUpTicket(c); });
+    var fsys = $("#f-system");
+    if (fsys) fsys.addEventListener("change", function (e) {
+      var v = e.target.value || null;
+      var before = sys ? sys.name : "Unlinked";
+      c.systemId = v;
+      var after = v && system(v) ? system(v).name : "Unlinked";
+      log(c, userName(ui.viewer) + " changed system from " + before + " to " + after);
+      render();
+      openCard(c.id);
+    });
     $("#f-notes").addEventListener("change", function (e) { c.notes = e.target.value; });
     $("#f-unplanned").addEventListener("change", function (e) { c.unplanned = e.target.checked; });
 
@@ -3028,6 +3138,7 @@
 
   function applyJiraPickupRules(c, nextStatus) {
     if (nextStatus === "KIV" || nextStatus === "Backlog" || nextStatus === "Dropped") c.pickedUp = false;
+    if (JIRA_STATUS_STAGE[nextStatus] === "Working on") c.pickedUp = true;
   }
 
   function applyJiraStageFromStatus(c) {
@@ -3040,6 +3151,8 @@
   function applyJiraStatus(c, nextStatus, label) {
     if (c.kind !== "ticket") return;
     c.jiraStatus = nextStatus;
+    c.jiraUpdated = S.meta.today;
+    if (nextStatus === "Dropped" && !c.closedAt) c.closedAt = S.meta.today;
     applyJiraPickupRules(c, nextStatus);
     applyJiraStageFromStatus(c);
     logJira(c, label || ("Status → " + nextStatus));
@@ -3060,6 +3173,10 @@
     }
     applyJiraStatus(c, step.jiraStatus, step.label);
     ui.jiraSyncStep++;
+    ui.jiraSyncMockMinutes += 1;
+    var mins = 10 * 60 + 32 + ui.jiraSyncMockMinutes;
+    ui.jiraLastSyncedAt = (Math.floor(mins / 60) < 10 ? "0" : "") + Math.floor(mins / 60) + ":" +
+      (mins % 60 < 10 ? "0" : "") + (mins % 60);
     if (ui.drawerCardId === c.id) closePanel();
     toast(step.label);
     render();
@@ -3071,17 +3188,143 @@
   function ticketQueueSection(c) {
     if (c.kind !== "ticket") return null;
     if (!c.systemId) return "unlinked";
-    if (c.jiraStatus === "Dropped") return "closed";
+    if (c.jiraStatus === "Dropped") return isRecentlyClosedTicket(c) ? "closed" : null;
     if (c.pickedUp) return "picked";
     if (c.jiraStatus === "KIV") return "waiting";
     if (c.jiraStatus === "Backlog") return "new";
     return "waiting";
   }
 
+  function ticketSectionLabel(c) {
+    var sec = ticketQueueSection(c);
+    return sec || "";
+  }
+
+  function ticketRowHTML(c, opts) {
+    opts = opts || {};
+    var sys = c.systemId && system(c.systemId) ? system(c.systemId).name : "Unlinked";
+    var urg = c.urgent ? '<span class="badge urgent">' + icon("alert") + " Urgent</span>" : "";
+    var key = c.jiraKey ? '<span class="key" data-jira-key="' + esc(c.jiraKey) + '">' + esc(c.jiraKey) + "</span>" : "";
+    var cells = "<td>" + esc(c.title) + " " + urg + "</td><td>" + key + "</td><td>" + esc(sys) + "</td>";
+    if (opts.showSection) cells += "<td>" + esc(ticketSectionLabel(c)) + "</td>";
+    if (opts.showOwner) cells += "<td>" + esc(ticketDisplayOwner(c)) + "</td>";
+    cells += "<td>" + esc(c.stage) + "</td><td>" + esc(ticketQueueAgeLabel(c)) + "</td>";
+    return "<tr class=\"dt-row-click\" data-card=\"" + esc(c.id) + "\">" + cells + "</tr>";
+  }
+
+  function buildTicketTableRows(list, filt) {
+    var showSection = filt === "all";
+    var showOwner = filt !== "picked";
+    var stageIdx = function (st) { var i = STAGES.indexOf(st); return i < 0 ? 99 : i; };
+  var sorted = list.slice();
+    if (filt === "picked") {
+      sorted.sort(function (a, b) {
+        var ao = a.owner || "\uffff";
+        var bo = b.owner || "\uffff";
+        if (ao !== bo) return ao < bo ? -1 : 1;
+        var sd = stageIdx(a.stage) - stageIdx(b.stage);
+        if (sd) return sd;
+        return ageDays(b) - ageDays(a);
+      });
+      var html = "";
+      var curOwner = "\0";
+      sorted.forEach(function (c) {
+        var ok = c.owner || "\uffff";
+        if (ok !== curOwner) {
+          curOwner = ok;
+          var label = c.owner ? userName(c.owner) : "Unassigned";
+          var ini = c.owner ? esc(user(c.owner).initials) : "—";
+          var cnt = sorted.filter(function (x) { return (x.owner || "\uffff") === ok; }).length;
+          html += "<tr class=\"dt-group-row\"><td colspan=\"5\"><span class=\"who\"><span>" + ini +
+            "</span></span> " + esc(label) + " <span class=\"hint\">(" + cnt + ")</span></td></tr>";
+        }
+        html += ticketRowHTML(c, { showSection: false, showOwner: false });
+      });
+      return { html: html, showSection: false, showOwner: false, colspan: 5 };
+    }
+    sorted.sort(function (a, b) {
+      var secA = ticketQueueSection(a) || "zzz";
+      var secB = ticketQueueSection(b) || "zzz";
+      if (secA !== secB) return secA < secB ? -1 : 1;
+      return a.title < b.title ? -1 : a.title > b.title ? 1 : 0;
+    });
+    var colspan = 3 + (showSection ? 1 : 0) + (showOwner ? 1 : 0) + 2;
+    return {
+      html: sorted.map(function (c) {
+        return ticketRowHTML(c, { showSection: showSection, showOwner: showOwner });
+      }).join(""),
+      showSection: showSection,
+      showOwner: showOwner,
+      colspan: colspan
+    };
+  }
+
+  function openSystemPanel(id) {
+    var s = system(id);
+    if (!s) return;
+    ui.drawerSystemId = id;
+    ui.drawerCardId = "";
+    var p = s.projectId ? project(s.projectId) : null;
+    var devOpts = people().map(function (u) {
+      return '<option value="' + esc(u.id) + '"' + (u.id === s.ownerId ? " selected" : "") + ">" + esc(u.name) + "</option>";
+    }).join("");
+    var backupOpts = '<option value="">None</option>' + people().map(function (u) {
+      return '<option value="' + esc(u.id) + '"' + (u.id === s.backupOwnerId ? " selected" : "") + ">" + esc(u.name) + "</option>";
+    }).join("");
+    var projLine = p
+      ? '<div class="field"><span>Linked project</span><div class="ro">' + projectOpenBtn(p) + "</div></div>"
+      : '<div class="field"><span>Linked project</span><div class="ro hint">No linked project</div></div>';
+    var picLine = p && p.pics && p.pics.length
+      ? '<div class="field"><span>Project PIC(s)</span><div class="ro hint">' + esc(picNames(p)) + " (read-only)</div></div>"
+      : "";
+    var logHtml = (s.changeLog || []).length
+      ? "<ul class=\"activity\">" + s.changeLog.map(function (e) {
+        return "<li><time>" + esc(fmt(e.when)) + "</time> " + esc(e.text) + "</li>";
+      }).join("") + "</ul>"
+      : '<p class="hint">No changes logged yet.</p>';
+    openPanel({
+      title: "System",
+      subtitle: s.name,
+      body:
+        '<label class="field"><span>Name</span><input type="text" id="sys-name" value="' + esc(s.name) + '" required></label>' +
+        '<label class="field"><span>Owner</span><select id="sys-owner">' + devOpts + "</select></label>" +
+        '<label class="field"><span>Backup owner</span><select id="sys-backup">' + backupOpts + "</select></label>" +
+        projLine + picLine +
+        '<div class="field"><span>Activity</span>' + logHtml + "</div>",
+      footer: '<button type="button" class="btn btn-primary" id="sys-save">Save</button>',
+      wire: function () {
+        $("#sys-save").addEventListener("click", function () {
+          var nameEl = $("#sys-name");
+          var name = nameEl && nameEl.value.trim();
+          if (!name) { toast("System name is required.", "warn"); return; }
+          if (systemNameTaken(name, s.id)) { toast("Another system already uses that name.", "warn"); return; }
+          var ownerId = $("#sys-owner").value;
+          var backupOwnerId = $("#sys-backup").value || null;
+          var who = userName(ui.viewer);
+          if (name !== s.name) {
+            var old = s.name;
+            s.name = name;
+            logSystem(s, who + " renamed " + old + " to " + name);
+          }
+          if (ownerId !== s.ownerId) {
+            var prevOwner = s.ownerId;
+            s.ownerId = ownerId;
+            logSystem(s, who + " changed owner from " + (prevOwner ? userName(prevOwner) : "none") + " to " + userName(ownerId));
+          }
+          if (backupOwnerId !== s.backupOwnerId) {
+            logSystem(s, who + " changed backup owner to " + (backupOwnerId ? userName(backupOwnerId) : "none"));
+            s.backupOwnerId = backupOwnerId;
+          }
+          toast("System saved.");
+          render();
+          openSystemPanel(s.id);
+        });
+      }
+    });
+  }
+
   function renderTickets() {
-    setHeader("Work", WORK_TAB_DESC.tickets,
-      '<button type="button" class="btn btn-ghost simulate-jira-sync" data-tip="Mockup only: cycles sample Jira status changes on demo tickets (F04).">Simulate Jira sync</button>' +
-      '<button type="button" class="btn btn-ghost" id="reset">Reset the mockup</button>');
+    setHeader("Work", WORK_TAB_DESC.tickets, jiraSyncHeaderActions());
     wireResetButton();
     var tickets = S.cards.filter(function (c) { return c.kind === "ticket"; });
     var buckets = { new: [], waiting: [], picked: [], closed: [], unlinked: [] };
@@ -3090,8 +3333,13 @@
       if (s && buckets[s]) buckets[s].push(c);
     });
     var filt = ui.ticketFilter || "all";
+    // Section option counts are global; table body respects section + system + owner filters (F05).
     var shown = tickets.filter(function (c) {
-      return filt === "all" || ticketQueueSection(c) === filt;
+      if (!ticketPassesToolbarFilters(c)) return false;
+      var sec = ticketQueueSection(c);
+      if (!sec) return false;
+      if (filt === "all") return true;
+      return sec === filt;
     });
     var sectionOpts = [
       ["all", "All sections"],
@@ -3103,30 +3351,38 @@
     ].map(function (pair) {
       return '<option value="' + pair[0] + '"' + (filt === pair[0] ? " selected" : "") + ">" + esc(pair[1]) + "</option>";
     }).join("");
-    var ticketRows = shown.map(function (c) {
-      var sec = ticketQueueSection(c) || "";
-      var sys = c.systemId && system(c.systemId) ? system(c.systemId).name : "Unlinked";
-      var urg = c.urgent ? '<span class="badge urgent">' + icon("alert") + " Urgent</span>" : "";
-      var key = c.jiraKey ? '<span class="key" data-jira-key="' + esc(c.jiraKey) + '">' + esc(c.jiraKey) + "</span>" : "";
-      return "<tr class=\"dt-row-click\" data-card=\"" + esc(c.id) + "\"><td>" + esc(c.title) + " " + urg + "</td><td>" +
-        key + "</td><td>" + esc(sys) + "</td><td>" + esc(sec) + "</td></tr>";
-    }).join("");
-    if (!ticketRows) ticketRows = '<tr><td colspan="4" class="hint">None in the sample data for this filter.</td></tr>';
+    var sysFilt = ui.ticketSystemFilter || "";
+    var sysOpts = '<option value="">All systems</option><option value="__unlinked__"' +
+      (sysFilt === "__unlinked__" ? " selected" : "") + ">Unlinked</option>" +
+      (S.systems || []).map(function (s) {
+        return '<option value="' + esc(s.id) + '"' + (sysFilt === s.id ? " selected" : "") + ">" + esc(s.name) + "</option>";
+      }).join("");
+    var ownFilt = ui.ticketOwnerFilter || "";
+    var ownOpts = '<option value="">All owners</option><option value="__unassigned__"' +
+      (ownFilt === "__unassigned__" ? " selected" : "") + ">Unassigned</option>" +
+      people().map(function (u) {
+        return '<option value="' + esc(u.id) + '"' + (ownFilt === u.id ? " selected" : "") + ">" + esc(u.name) + "</option>";
+      }).join("");
+    var built = buildTicketTableRows(shown, filt);
+    var ticketRows = built.html;
+    if (!ticketRows) {
+      ticketRows = '<tr><td colspan="' + built.colspan + '" class="hint">None in the sample data for this filter.</td></tr>';
+    }
+    var head = "<th>Title</th><th>Key</th><th>System</th>";
+    if (built.showSection) head += "<th>Section</th>";
+    if (built.showOwner) head += "<th>Owner</th>";
+    head += "<th>Stage</th><th>Age</th>";
     var systemRows = (S.systems || []).map(function (s) {
-      var p = s.projectId && project(s.projectId);
-      var owner = "—";
-      var backup = "—";
-      if (p && p.pics && p.pics.length) {
-        owner = userName(p.pics[0]);
-        if (p.pics[1]) backup = userName(p.pics[1]);
-      }
-      return "<tr><td>" + systemProjectBtn(s) + "</td><td>" + esc(owner) + "</td><td>" + esc(backup) + "</td><td></td></tr>";
+      return "<tr class=\"dt-row-click\" data-system=\"" + esc(s.id) + "\"><td>" + esc(s.name) + "</td><td>" +
+        esc(systemOwnerName(s)) + "</td><td>" + esc(systemBackupName(s)) + "</td><td><span class=\"hint\">Edit</span></td></tr>";
     }).join("");
     $("#screen").innerHTML =
-      '<p class="note" style="padding:12px 16px 0;margin:0">Jira sync and pick-up are explained out loud in the review. This screen lists sample tickets only.</p>' +
-      '<div class="dt-wrap"><div class="dt-toolbar"><label>Section <select id="ticket-filter">' + sectionOpts +
-      "</select></label></div>" +
-      '<table class="data-table"><thead><tr><th>Title</th><th>Key</th><th>System</th><th>Section</th></tr></thead><tbody>' +
+      '<p class="note" style="padding:12px 16px 0;margin:0">Use Sync now for sample Jira steps. Real sync is explained out loud in the review.</p>' +
+      '<div class="dt-wrap"><div class="dt-toolbar">' +
+      '<label>Section <select id="ticket-filter">' + sectionOpts + "</select></label>" +
+      '<label>System <select id="ticket-sys-filter">' + sysOpts + "</select></label>" +
+      '<label>Owner <select id="ticket-own-filter">' + ownOpts + "</select></label></div>" +
+      '<table class="data-table"><thead><tr>' + head + "</tr></thead><tbody>" +
       ticketRows + "</tbody></table></div>" +
       '<div class="dt-wrap"><div class="dt-toolbar"><strong>Systems</strong></div>' +
       '<table class="data-table"><thead><tr><th>Name</th><th>Owner</th><th>Backup</th><th></th></tr></thead><tbody>' +
@@ -3135,11 +3391,13 @@
       ui.ticketFilter = e.target.value;
       render();
     });
-    $all(".data-table tr[data-card]").forEach(function (row) {
-      row.addEventListener("click", function (e) {
-        if (e.target.closest(".key[data-jira-key]") || e.target.closest("[data-open-project]")) return;
-        openCard(row.getAttribute("data-card"));
-      });
+    $("#ticket-sys-filter").addEventListener("change", function (e) {
+      ui.ticketSystemFilter = e.target.value;
+      render();
+    });
+    $("#ticket-own-filter").addEventListener("change", function (e) {
+      ui.ticketOwnerFilter = e.target.value;
+      render();
     });
   }
 
@@ -3857,9 +4115,14 @@
       }
     });
     document.addEventListener("click", function (e) {
-      if (e.target.closest(".simulate-jira-sync")) {
+      if (e.target.closest(".sync-now")) {
         e.preventDefault();
         simulateJiraSync();
+        return;
+      }
+      var sysRow = e.target.closest("tr[data-system]");
+      if (sysRow) {
+        openSystemPanel(sysRow.getAttribute("data-system"));
         return;
       }
       var tqEl = e.target.closest(".tq-ticket[data-card], tr[data-card]");
@@ -3889,7 +4152,7 @@
     else applyRoute(parseHash());
   }
 
-  // ?verify=1 only: guard probes for empty Jira demo steps and invalid demo card ids (automated gate, not review).
+  // ?verify=1: probe empty jiraSyncDemo steps and invalid demo ticket ids; failures append to __mockupVerify.errors.
   if (/[?&]verify=1(?:&|$)/.test(location.search)) {
     window.__mockupVerify = window.__mockupVerify || { errors: [] };
     window.__mockupVerify.runJiraSyncGuardProbes = function () {

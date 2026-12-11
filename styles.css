@@ -709,6 +709,11 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .standup-by-dev .standup-dev-block { margin-bottom: 16px; }
 .standup-by-dev ul { margin: 0 0 8px; padding-left: 1.2rem; }
 .standup .strip-title .badge { margin-left: 6px; vertical-align: middle; }
+.standup-commit-list { margin: 0 0 8px; padding-left: 1.2rem; }
+.standup-present-toolbar { flex-wrap: wrap; align-items: center; gap: 12px; }
+.app-shell.standup-present .standup { font-size: 1.2em; }
+.app-shell.standup-present .standup-block h2 { font-size: 1.15em; }
+.app-shell.standup-present .standup-block h3 { font-size: 1.05em; }
 .popover-wide { max-width: 360px; }
 .popover-wide ul { margin: 8px 0 0; padding-left: 1.2rem; font-size: 13px; }
 .checklist-item { margin-bottom: 12px; }

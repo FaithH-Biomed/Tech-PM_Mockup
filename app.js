@@ -64,6 +64,8 @@
     myWorkDev: "",
     standupDevFilter: "",
     standupSinceOverride: "",
+    standupPresent: false,
+    themeMode: "system",
     buildRowSort: "default",
     attentionExpanded: false,
     attentionCollapsed: false,
@@ -102,7 +104,6 @@
 
   // ---------- Kulify shell helpers (D56, D57) ----------
 
-  var THEME_KEY = "techpm.mockup.theme";
   var WORK_SCREENS = ["board", "my-work", "tickets", "timeline", "standup", "reports"];
   var WORK_TAB_DESC = {
     board: "Team Kanban and project rows (F01)",
@@ -159,25 +160,49 @@
     return '<span class="avatar ' + esc(sizeClass || "avatar-20") + '">' + esc(ini) + "</span>";
   }
 
+  function parseHashQuery(raw) {
+    var present = false;
+    var q = raw.indexOf("?");
+    if (q !== -1) {
+      raw.slice(q + 1).split("&").forEach(function (pair) {
+        var kv = pair.split("=");
+        if (decodeURIComponent(kv[0] || "") === "present" && kv[1] === "1") present = true;
+      });
+      raw = raw.slice(0, q);
+    }
+    return { path: raw, present: present };
+  }
+
   function parseHash() {
     var raw = (location.hash || "").replace(/^#\/?/, "");
     if (!raw) raw = "work/board";
+    var pq = parseHashQuery(raw);
+    raw = pq.path;
     var parts = raw.split("/").filter(Boolean);
-    if (parts[0] === "overview") return { rail: "overview", tab: "", projectId: "" };
+    if (parts[0] === "overview") return { rail: "overview", tab: "", projectId: "", present: false };
     if (parts[0] === "work") {
-      if (parts[1] === "project" && parts[2]) return { rail: "work", tab: "", projectId: parts[2] };
+      if (parts[1] === "project" && parts[2]) return { rail: "work", tab: "", projectId: parts[2], present: false };
       var tab = parts[1] || "board";
       if (WORK_SCREENS.indexOf(tab) === -1) tab = "board";
-      return { rail: "work", tab: tab, projectId: "" };
+      return {
+        rail: "work",
+        tab: tab,
+        projectId: "",
+        present: pq.present && tab === "standup"
+      };
     }
-    return { rail: "work", tab: "board", projectId: "" };
+    return { rail: "work", tab: "board", projectId: "", present: false };
   }
 
-  function hashForScreen(screen, projectId) {
-    if (screen === "overview") return "#/overview";
-    if (screen === "project" && projectId) return "#/work/project/" + projectId;
-    if (WORK_SCREENS.indexOf(screen) !== -1) return "#/work/" + screen;
-    return "#/work/board";
+  function hashForScreen(screen, projectId, opts) {
+    opts = opts || {};
+    var hash;
+    if (screen === "overview") hash = "#/overview";
+    else if (screen === "project" && projectId) hash = "#/work/project/" + projectId;
+    else if (WORK_SCREENS.indexOf(screen) !== -1) hash = "#/work/" + screen;
+    else hash = "#/work/board";
+    if (opts.present && screen === "standup") hash += "?present=1";
+    return hash;
   }
 
   // Kulify rail: 16px icon in the button, label in data-tip (D56).
@@ -195,8 +220,20 @@
   }
 
   function syncShellChrome(route) {
+    var shell = $(".app-shell");
+    if (shell) shell.classList.toggle("standup-present", !!ui.standupPresent);
+    var rail = $(".app-rail");
+    var header = $(".app-header");
     var tabs = $("#work-tabs");
-    if (tabs) tabs.hidden = route.rail !== "work";
+    if (ui.standupPresent) {
+      if (rail) rail.hidden = true;
+      if (header) header.hidden = true;
+      if (tabs) tabs.hidden = true;
+    } else {
+      if (rail) rail.hidden = false;
+      if (header) header.hidden = false;
+      if (tabs) tabs.hidden = route.rail !== "work";
+    }
     $all(".rail-item[data-rail]").forEach(function (b) {
       b.classList.toggle("rail-active", b.getAttribute("data-rail") === route.rail);
     });
@@ -233,6 +270,7 @@
       ui.screen = route.tab;
       ui.projectId = "";
     }
+    ui.standupPresent = !!route.present;
     syncShellChrome(route);
     render();
   }
@@ -245,13 +283,11 @@
   }
 
   function readThemePref() {
-    try {
-      return localStorage.getItem(THEME_KEY) || "system";
-    } catch (e) { return "system"; }
+    return ui.themeMode || "system";
   }
 
   function writeThemePref(mode) {
-    try { localStorage.setItem(THEME_KEY, mode); } catch (e) { /* blocked */ }
+    ui.themeMode = mode;
   }
 
   function applyThemeMode(mode) {
@@ -485,9 +521,13 @@
   }
 
 
+  function isoDateOnly(iso) {
+    var s = String(iso == null ? "" : iso);
+    return s.length >= 10 && /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : s;
+  }
+
   function toDay(iso) {
-    // days since epoch, UTC, from "YYYY-MM-DD"
-    var p = iso.split("-");
+    var p = isoDateOnly(iso).split("-");
     return Math.round(Date.UTC(+p[0], +p[1] - 1, +p[2]) / 86400000);
   }
   function fromDay(d) {
@@ -496,7 +536,7 @@
   }
   var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   function fmt(iso, withYear) {
-    var p = iso.split("-");
+    var p = isoDateOnly(iso).split("-");
     return (+p[2]) + " " + MONTHS[+p[1] - 1] + (withYear ? " " + p[0] : "");
   }
   function today() { return toDay(S.meta.today); }
@@ -3529,6 +3569,80 @@
     return '<div class="standup-by-dev">' + html + "</div>";
   }
 
+  function userGithubLogins(userId) {
+    var u = user(userId);
+    return (u && u.githubLogins && u.githubLogins.length) ? u.githubLogins : [];
+  }
+
+  function anyLinkedGithubLogins() {
+    return people().some(function (u) { return userGithubLogins(u.id).length > 0; });
+  }
+
+  function githubLoginOwnerMap() {
+    var map = {};
+    people().forEach(function (u) {
+      userGithubLogins(u.id).forEach(function (login) {
+        map[String(login).toLowerCase()] = u.id;
+      });
+    });
+    return map;
+  }
+
+  function standupCommitsDigest() {
+    var loginMap = githubLoginOwnerMap();
+    var sinceDay = effectiveStandupSinceDay();
+    var byUser = {};
+    (S.githubCommits || []).forEach(function (row) {
+      if (toDay(row.when) < sinceDay) return;
+      var uid = loginMap[String(row.login || "").toLowerCase()];
+      if (!uid) return;
+      if (!byUser[uid]) byUser[uid] = [];
+      byUser[uid].push(row);
+    });
+    Object.keys(byUser).forEach(function (uid) {
+      byUser[uid].sort(function (a, b) {
+        if (a.when !== b.when) return a.when < b.when ? 1 : -1;
+        return 0;
+      });
+    });
+    var out = [];
+    people().forEach(function (u) {
+      if (!byUser[u.id] || !byUser[u.id].length) return;
+      if (ui.standupDevFilter && u.id !== ui.standupDevFilter) return;
+      out.push({ user: u, commits: byUser[u.id] });
+    });
+    return out;
+  }
+
+  function standupFilteredDevHasGithub(userId) {
+    return userGithubLogins(userId).length > 0;
+  }
+
+  // Kulify GitHub sample data (D58); not ranked and no empty-dev placeholder (F10).
+  function standupCommitsSectionHTML() {
+    if (!anyLinkedGithubLogins()) return "";
+    if (ui.standupDevFilter) {
+      if (!standupFilteredDevHasGithub(ui.standupDevFilter)) return "";
+      if (!standupCommitsDigest().length) return "";
+    }
+    var since = effectiveStandupSinceIso();
+    var blocks = standupCommitsDigest();
+    var inner;
+    if (!blocks.length) {
+      inner = '<p class="hint">No commits in sample data since ' + esc(fmt(since, true)) + ".</p>";
+    } else {
+      inner = '<div class="standup-commits standup-by-dev">' + blocks.map(function (block) {
+        var rows = block.commits.map(function (c) {
+          return "<li><strong>" + esc(c.message) + "</strong> — " + esc(c.owner + "/" + c.repo) +
+            " <small>(" + esc(fmt(c.when, true)) + ")</small></li>";
+        }).join("");
+        return '<div class="standup-dev-block"><h3>' + esc(block.user.name) +
+          '</h3><ul class="standup-commit-list">' + rows + "</ul></div>";
+      }).join("") + "</div>";
+    }
+    return '<section class="settings-card standup-block" data-standup="commits"><h2>Commits</h2>' + inner + "</section>";
+  }
+
   function standupProjectChangesHTML(digest) {
     var rows = digest.rows;
     if (ui.standupDevFilter) {
@@ -3552,10 +3666,25 @@
         render();
       });
     }
-    wireDateControl(root, function (v) {
-      ui.standupSinceOverride = v;
-      render();
-    });
+    if (!ui.standupPresent) {
+      wireDateControl(root, function (v) {
+        ui.standupSinceOverride = v;
+        render();
+      });
+    }
+    var enterPresent = $("#standup-present-toggle");
+    if (enterPresent) {
+      enterPresent.addEventListener("click", function () {
+        navigate("#/work/standup?present=1");
+      });
+    }
+    var exitPresent = $("#standup-exit-present");
+    if (exitPresent) {
+      exitPresent.addEventListener("click", function () {
+        navigate("#/work/standup");
+      });
+    }
+    wireResetButton();
     $all(".standup-strip .strip-action[data-card-id]", root).forEach(function (btn) {
       btn.addEventListener("click", function () {
         openCard(btn.getAttribute("data-card-id"));
@@ -3570,15 +3699,33 @@
       return '<option value="' + esc(u.id) + '"' + (ui.standupDevFilter === u.id ? " selected" : "") +
         ">" + esc(u.name) + (u.role === "lead" ? " (Lead)" : "") + "</option>";
     }).join("");
-    setHeader("Work", WORK_TAB_DESC.standup, '<button type="button" class="btn btn-ghost" id="reset">Reset the mockup</button>');
-    wireResetButton();
+    var resetBtn = '<button type="button" class="btn btn-ghost" id="reset">Reset the mockup</button>';
+    if (ui.standupPresent) {
+      setHeader("Work", WORK_TAB_DESC.standup, "");
+    } else {
+      setHeader("Work", WORK_TAB_DESC.standup, resetBtn);
+    }
+    var toolbar;
+    if (ui.standupPresent) {
+      toolbar =
+        '<div class="toolbar standup-present-toolbar">' +
+        '<p class="note">Since ' + esc(fmt(since, true)) +
+        (ui.standupSinceOverride ? " (custom range)" : " (last scheduled standup)") + ".</p>" +
+        '<label>Dev <select id="standup-dev-filter">' + devOpts + "</select></label> " +
+        '<button type="button" class="btn btn-secondary" id="standup-exit-present">Exit present</button> ' +
+        resetBtn +
+        "</div>";
+    } else {
+      toolbar =
+        '<div class="toolbar"><p class="note">Since ' + esc(fmt(since, true)) +
+        (ui.standupSinceOverride ? " (custom range)" : " (last scheduled standup)") + ".</p>" +
+        '<label>Dev <select id="standup-dev-filter">' + devOpts + "</select></label> " +
+        dateControlHtml({ id: "standup-since", value: ui.standupSinceOverride || "", label: "Since (optional)" }) +
+        ' <button type="button" class="btn btn-secondary" id="standup-present-toggle">Present</button>' +
+        "</div>";
+    }
     $("#screen").innerHTML =
-      '<div class="standup">' +
-      '<div class="toolbar"><p class="note">Since ' + esc(fmt(since, true)) +
-      (ui.standupSinceOverride ? " (custom range)" : " (last scheduled standup)") + ".</p>" +
-      '<label>Dev <select id="standup-dev-filter">' + devOpts + "</select></label> " +
-      dateControlHtml({ id: "standup-since", value: ui.standupSinceOverride || "", label: "Since (optional)" }) +
-      "</div>" +
+      '<div class="standup">' + toolbar +
       '<section class="settings-card standup-block" data-standup="urgent"><h2>Urgent</h2>' + standupUrgentSectionHTML() + "</section>" +
       '<section class="settings-card standup-block" data-standup="over-limit"><h2>Over the limit</h2>' +
       standupOverLimitSectionHTML() + "</section>" +
@@ -3588,7 +3735,9 @@
       '<section class="settings-card standup-block" data-standup="by-dev"><h2>By dev</h2>' +
       standupByDevSectionHTML() + "</section>" +
       '<section class="settings-card standup-block" data-standup="project-changes"><h2>Project changes</h2>' +
-      standupProjectChangesHTML(digest) + "</section></div>";
+      standupProjectChangesHTML(digest) + "</section>" +
+      standupCommitsSectionHTML() +
+      "</div>";
     wireStandup();
   }
 
@@ -3626,13 +3775,15 @@
     if (!btn || btn.dataset.wired) return;
     btn.dataset.wired = "1";
     btn.addEventListener("click", function () {
+      var stayPresent = ui.standupPresent && ui.screen === "standup";
       reset();
       resetBoardViewState();
       ui.projectId = "";
       ui.projectReturn = "board";
       ui.myWorkDev = "";
+      if (stayPresent) ui.standupPresent = true;
       closePanel();
-      navigate("#/work/board");
+      navigate(stayPresent ? "#/work/standup?present=1" : "#/work/board");
       toast("Back to the starting data.");
     });
   }
@@ -3696,7 +3847,14 @@
     });
     window.addEventListener("hashchange", function () { applyRoute(parseHash()); });
     document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape") { closePopover(); closePanel(); }
+      if (e.key === "Escape") {
+        if (ui.standupPresent) {
+          navigate("#/work/standup");
+          return;
+        }
+        closePopover();
+        closePanel();
+      }
     });
     document.addEventListener("click", function (e) {
       if (e.target.closest(".simulate-jira-sync")) {

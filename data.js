@@ -19,16 +19,22 @@ window.MOCK = {
   },
   settings: { wipLimit: 3, stuckDays: 7, liveDropDays: 7 },
   users: [
-    { id: "daniell", name: "Daniell", initials: "DL", role: "lead" },
-    { id: "adam", name: "Adam", initials: "AD", role: "dev" },
-    { id: "weijian", name: "Wei Jian", initials: "WJ", role: "dev" },
+    { id: "daniell", name: "Daniell", initials: "DL", role: "lead", githubLogins: ["daniell-biomed"] },
+    { id: "adam", name: "Adam", initials: "AD", role: "dev", githubLogins: ["adam-biomed"] },
+    { id: "weijian", name: "Wei Jian", initials: "WJ", role: "dev", githubLogins: ["weijian-w"] },
     { id: "meishuen", name: "Mei Shuen", initials: "MS", role: "dev" },
     { id: "adamf", name: "Adam F", initials: "AF", role: "dev" },
     { id: "albert", name: "Albert", initials: "AL", role: "dev" },
     { id: "chew", name: "Chew", initials: "CH", role: "dev" },
     { id: "hamidi", name: "Hamidi", initials: "HA", role: "dev" },
-    { id: "faith", name: "Faith", initials: "FA", role: "dev" },
+    { id: "faith", name: "Faith", initials: "FA", role: "dev", githubLogins: ["faith-h", "faith-biomed"] },
     { id: "jira", name: "Jira", initials: "JR", role: "dev" }
+  ],
+  githubCommits: [
+    { login: "faith-h", when: "2026-12-09T14:20:00Z", message: "feat(standup): wire since window helpers", owner: "biomed", repo: "tech-pm" },
+    { login: "faith-biomed", when: "2026-12-08T10:05:00Z", message: "chore(mockup): kulify shell tokens", owner: "biomed", repo: "kulify" },
+    { login: "adam-biomed", when: "2026-12-09T09:30:00Z", message: "fix(portal): validation on save", owner: "biomed", repo: "admin-portal" },
+    { login: "daniell-biomed", when: "2026-12-08T16:45:00Z", message: "docs: update runbook draft", owner: "biomed", repo: "form-engine" }
   ],
   systems: [
     { id: "sys-medidrop", name: "MediDrop", projectId: "medidrop" },

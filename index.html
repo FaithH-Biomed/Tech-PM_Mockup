@@ -8,14 +8,6 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
-  <script>
-  (function () {
-    try {
-      var t = localStorage.getItem("techpm.mockup.theme");
-      if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
-    } catch (e) { /* blocked storage */ }
-  })();
-  </script>
 </head>
 <body>
   <div class="app-shell">
@@ -81,7 +73,18 @@
     });
   })();
   </script>
-  <script src="data.js"></script>
-  <script src="app.js"></script>
+  <script>
+  (function () {
+    var bust = Date.now();
+    function load(src, next) {
+      var s = document.createElement("script");
+      s.src = src + "?_=" + bust;
+      s.onload = next;
+      s.onerror = function () { throw new Error("Failed to load " + src); };
+      document.body.appendChild(s);
+    }
+    load("data.js", function () { load("app.js", function () {}); });
+  })();
+  </script>
 </body>
 </html>

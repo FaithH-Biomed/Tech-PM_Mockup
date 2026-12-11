@@ -227,6 +227,35 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .toolbar .note { font-size: 13px; color: var(--muted); }
 .project-toolbar { gap: 12px; }
 .project-page { padding: 0 16px 24px; max-width: 52rem; }
+.project-page .rowhead-band.project-page-strip { margin: 0 0 16px; border-radius: 6px; }
+.project-page-strip .rowhead-sticky {
+  position: static;
+  display: block;
+  max-width: none;
+  padding-right: 0;
+}
+.project-page-strip .rowhead-line { flex-wrap: wrap; }
+.project-page-strip .project-strip-type {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 0 6px;
+}
+.project-page-strip .project-strip-pilot { position: static; margin-left: 4px; }
+.project-planning-bar { margin-top: 16px; }
+.project-page .project-planning-track {
+  position: relative;
+  width: 100%;
+  height: 28px;
+  min-height: 28px;
+  overflow: visible;
+}
+.project-page .project-planning-track .seg-bar { height: 100%; }
+.project-page .planning-fields { margin-bottom: 8px; }
+.project-page .planning-fields th { font-weight: 600; text-align: left; white-space: nowrap; }
+.project-page .planning-remark { white-space: pre-line; }
+.project-page .project-stage-fold { margin: 8px 0 16px; }
+.project-page .project-stage-fold summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; }
 .project-meta { color: var(--muted); margin: 0 0 20px; }
 .project-stub {
   border: 1px solid var(--border);

@@ -1,5 +1,5 @@
 /* Tech-PM mockup: Team board (F01), My work (F15), Standup view (F11), Timeline (F14), Tickets queue (F05),
-   Project page (F16, partial) and project controls (F02, F07; D45, D46).
+   Project page (F16) and project controls (F02, F07; D45, D46).
    Plain JavaScript, no build step (D42). All data comes from data.js.
    Nothing is saved: "Reset the mockup" goes back to data.js. */
 
@@ -263,6 +263,7 @@
   }
 
   function applyRoute(route) {
+    closePopover();
     if (route.projectId) {
       if (!project(route.projectId)) {
         toast("That project isn’t in the mockup data.");
@@ -686,6 +687,20 @@
     return pl.pilot;
   }
 
+  // Planning Type column (F06): Int/Ext as stored; Internal/External for display.
+  function projectType(p) {
+    var t = p && p.planning && p.planning.type;
+    if (!t) return "";
+    if (t === "Int") return "Internal";
+    if (t === "Ext") return "External";
+    return t;
+  }
+
+  function planningCellDisplay(val) {
+    if (val === undefined || val === null || val === "") return "—";
+    return String(val);
+  }
+
   function allowedProjectStages(p) {
     return PROJECT_STAGES.filter(function (st) {
       if (st !== "Pilot") return true;
@@ -818,8 +833,7 @@
     var sysIds = (S.systems || []).filter(function (s) { return s.projectId === projectId; })
       .map(function (s) { return s.id; });
     var tickets = S.cards.filter(function (c) {
-      return c.kind === "ticket" && c.systemId && sysIds.indexOf(c.systemId) !== -1 &&
-        c.jiraStatus !== "Dropped";
+      return c.kind === "ticket" && c.systemId && sysIds.indexOf(c.systemId) !== -1 && !c.closedAt;
     });
     return { tasks: tasks, tickets: tickets };
   }
@@ -1974,21 +1988,25 @@
       "</section></div>";
   }
 
-  function projectMenuHTML(p) {
+  function projectMenuHTML(p, opts) {
+    opts = opts || {};
     var maint = "";
     if (p.stage === "Live" && (p.area === "build" || p.area === "maintenance")) {
       var label = p.area === "maintenance" ? "Move to Build" : "Move to Maintenance";
       maint = '<button type="button" class="btn btn-ghost btn-sm" data-maint-toggle="' + esc(p.id) + '">' + esc(label) + "</button>";
     }
+    var pageBtn = opts.omitProjectPage ? "" :
+      '<button type="button" class="btn btn-ghost btn-sm" data-open-project-menu="' + esc(p.id) + '">Project page</button>';
     return '<div class="project-menu-inner">' +
       '<label class="project-stage-wrap">Project stage <select class="project-stage" data-project-stage data-project-id="' + esc(p.id) + '">' +
       projectStageOptionsHTML(p) + "</select></label>" + maint +
       '<button type="button" class="btn btn-ghost btn-sm" data-project-pics="' + esc(p.id) + '">Change PICs</button>' +
-      '<button type="button" class="btn btn-ghost btn-sm" data-open-project-menu="' + esc(p.id) + '">Project page</button></div>';
+      pageBtn + "</div>";
   }
 
-  function showProjectMenu(btn, p) {
-    var pop = openPopoverAt(btn, "<strong>Project menu (F16)</strong>" + projectMenuHTML(p), "project-menu");
+  function showProjectMenu(btn, p, opts) {
+    opts = opts || {};
+    var pop = openPopoverAt(btn, "<strong>Project menu (F16)</strong>" + projectMenuHTML(p, opts), "project-menu");
     wireProjectControls(pop);
     $all("[data-open-project-menu]", pop).forEach(function (b) {
       b.addEventListener("click", function (e) {
@@ -3184,10 +3202,11 @@
 
   // ---------- Tickets queue (F05) ----------
 
-  // Queue section from Jira status (F05, D30); picked-up tickets show under Picked up.
+  // Queue section from Jira status (F05, D30). Recent closedAt before Picked up.
   function ticketQueueSection(c) {
     if (c.kind !== "ticket") return null;
     if (!c.systemId) return "unlinked";
+    if (c.closedAt) return isRecentlyClosedTicket(c) ? "closed" : null;
     if (c.jiraStatus === "Dropped") return isRecentlyClosedTicket(c) ? "closed" : null;
     if (c.pickedUp) return "picked";
     if (c.jiraStatus === "KIV") return "waiting";
@@ -3418,6 +3437,174 @@
     navigate(hashForScreen(ui.projectReturn || "board"));
   }
 
+  function projectPageStripHTML(p) {
+    var pl = p.planning || {};
+    var typeLbl = !p.notInPlanning && projectType(p)
+      ? '<span class="project-strip-type">' + esc(projectType(p)) + "</span>" : "";
+    var pilot = pilotFlag(p);
+    var pilotLbl = "";
+    if (pilot === "yes") pilotLbl = '<span class="tl-tag pilot project-strip-pilot">Pilot</span>';
+    else if (pilot === "unknown" && p.planning) pilotLbl = '<span class="pilot-note">Pilot unknown</span>';
+    var flags = p.notInPlanning ? ' <span class="tbc" style="border-style:solid">Not in Planning</span>' : "";
+    var checks = checkDate(pl);
+    var checkMeta = checks.length
+      ? ' <span class="tbc tl-check-date" data-tip="' + esc(checks.join(". ")) + '">Check date</span>' : "";
+    var line = projectPicChipsHTML(p) + typeLbl +
+      '<span class="rowhead-stage">' + esc(p.stage) + "</span>" + pilotLbl + flags + checkMeta +
+      '<button type="button" class="btn btn-ghost btn-sm project-menu-btn" data-project-menu-btn="' + esc(p.id) + '">Project menu</button>';
+    return rowheadBandHTML(line, "project-page-strip");
+  }
+
+  function planningDateWritten(d) {
+    if (!d) return "—";
+    if (d.none) return "—";
+    return d.raw != null && d.raw !== "" ? d.raw : "—";
+  }
+
+  function planningDateReadAs(d) {
+    if (!d) return "—";
+    if (d.none) return "—";
+    if (d.raw && !d.date) return "Not on the Timeline";
+    if (d.date) return stripDateLabel(d.date, !!d.approx);
+    return "—";
+  }
+
+  function planningFieldCheckChip(pl, field) {
+    var checks = checkDate(pl);
+    if (!checks.length) return "";
+    var label = field === "uat" ? "UAT" : field === "goLive" ? "Go Live" : "";
+    if (!label) return "";
+    if (!checks.some(function (msg) { return msg.indexOf(label) === 0; })) return "";
+    return ' <span class="tbc tl-check-date">Check date</span>';
+  }
+
+  function planningFieldRowsHTML(p) {
+    var pl = p.planning;
+    if (!pl) return '<p class="hint">No Planning row in the mockup data.</p>';
+    var rows = [];
+    function row(field, written, read, chip) {
+      rows.push("<tr><th scope=\"row\">" + esc(field) + "</th><td>" + written + "</td><td>" + read + chip + "</td></tr>");
+    }
+    row("Start", esc(planningDateWritten(pl.start)), esc(planningDateReadAs(pl.start)), "");
+    row("Handshake", esc(planningDateWritten(pl.handshake)), esc(planningDateReadAs(pl.handshake)), "");
+    var devW = pl.devTimeDays != null ? String(pl.devTimeDays) + " days" : "—";
+    row("Dev time", esc(devW), esc(devW), "");
+    row("UAT", esc(planningDateWritten(pl.uat)), esc(planningDateReadAs(pl.uat)), planningFieldCheckChip(pl, "uat"));
+    row("Go Live", esc(planningDateWritten(pl.goLive)), esc(planningDateReadAs(pl.goLive)), planningFieldCheckChip(pl, "goLive"));
+    row("Quarter", esc(planningCellDisplay(pl.quarter)), esc(planningCellDisplay(pl.quarter)), "");
+    row("Pilot", esc(planningCellDisplay(pl.pilot)), esc(planningCellDisplay(pl.pilot)), "");
+  if (!p.notInPlanning) {
+      row("Type", esc(planningCellDisplay(pl.type)), esc(planningCellDisplay(projectType(p))), "");
+      row("Dept", esc(planningCellDisplay(pl.dept)), esc(planningCellDisplay(pl.dept)), "");
+      row("Scale", esc(planningCellDisplay(pl.scale)), esc(planningCellDisplay(pl.scale)), "");
+      var remCell = pl.remark ? '<span class="planning-remark">' + esc(pl.remark) + "</span>" : "—";
+      rows.push("<tr><th scope=\"row\">Remark</th><td class=\"planning-remark\">" + remCell +
+        "</td><td class=\"planning-remark\">" + remCell + "</td></tr>");
+    }
+    return '<table class="data-table planning-fields"><thead><tr><th>Field</th><th>As written</th><th>Read as</th></tr></thead><tbody>' +
+      rows.join("") + "</tbody></table>";
+  }
+
+  function projectPlanningBarHTML(p) {
+    var pl = p.planning;
+    if (!pl) return "";
+    var extent = projectRowExtent(pl);
+    if (!extent) return "";
+    var segs = segments(pl);
+    var span = Math.max(1, extent.max - extent.min);
+    function xPct(iso) { return ((toDay(iso) - extent.min) / span) * 100; }
+    var bars = segs.map(function (s) {
+      var left = xPct(s.from.date);
+      var w = Math.max(2, xPct(s.to.date) - left);
+      var cls = "seg-bar " + s.cls + (s.from.approx ? " approx-start" : "") + (s.to.approx && s.cls !== "live" ? " approx-end" : "");
+      var tip = s.label + ": " + (s.from.raw || fmt(s.from.date, true));
+      return '<div class="' + cls + '" style="left:' + left + "%;width:" + w + '%" data-tip="' + esc(tip) + '"></div>';
+    }).join("");
+    var goMarker = "";
+    if (pl.goLive && pl.goLive.date) {
+      var gx = xPct(pl.goLive.date);
+      var glTip = goLiveMarkerLabel(pl);
+      goMarker = '<div class="tl-go-live-marker" style="left:' + gx + '%" data-tip="' + esc(glTip) + '"><span>' +
+        esc(glTip) + "</span></div>";
+    }
+    return '<div class="project-planning-bar"><div class="tl-track project-planning-track">' + bars + goMarker + "</div></div>";
+  }
+
+  function projectTaskAgeLabel(c, p) {
+    if (c.stage === "Live") {
+      if (c.date && c.date.value) return fmt(c.date.value);
+      var gl = p.planning && p.planning.goLive;
+      if (gl && gl.date) return stripDateLabel(gl.date, !!gl.approx);
+    }
+    return ageDays(c) + "d in stage";
+  }
+
+  function projectTasksTableHTML(p) {
+    var tasks = S.cards.filter(function (c) { return c.kind === "task" && c.projectId === p.id; });
+    if (!tasks.length) return '<p class="hint">No task cards for this project.</p>';
+    var html = "";
+    STAGES.forEach(function (st) {
+      var inStage = tasks.filter(function (c) { return c.stage === st; });
+      if (!inStage.length) return;
+      if (st === "Live") inStage.sort(function (a, b) { return toDay(b.enteredStage) - toDay(a.enteredStage); });
+      var body = '<tr class="dt-group-row"><td colspan="3">' + esc(st) + ' <span class="hint">(' + inStage.length + ")</span></td></tr>" +
+        inStage.map(function (c) {
+          return '<tr class="dt-row-click" data-card="' + esc(c.id) + '"><td>' + esc(c.title) + "</td><td>" +
+            esc(userName(c.owner)) + "</td><td>" + esc(projectTaskAgeLabel(c, p)) + "</td></tr>";
+        }).join("");
+      if (st === "Live") {
+        html += '<details class="project-stage-fold"><summary>Live (' + inStage.length + ")</summary>" +
+          '<table class="data-table"><tbody>' + body + "</tbody></table></details>";
+      } else {
+        html += '<table class="data-table"><tbody>' + body + "</tbody></table>";
+      }
+    });
+    return html;
+  }
+
+  function projectLinkedTicketsHTML(p) {
+    var sysIds = (S.systems || []).filter(function (s) { return s.projectId === p.id; }).map(function (s) { return s.id; });
+    if (!sysIds.length) return '<p class="hint">No system linked yet.</p>';
+    var linked = S.cards.filter(function (c) {
+      return c.kind === "ticket" && c.systemId && sysIds.indexOf(c.systemId) !== -1;
+    });
+    if (!linked.length) return '<p class="hint">No linked tickets in the mockup data.</p>';
+    var open = linked.filter(function (c) { return !c.closedAt; });
+    var closed = linked.filter(function (c) { return c.closedAt; });
+    open.sort(function (a, b) { return (a.jiraKey || a.title).localeCompare(b.jiraKey || b.title); });
+    closed.sort(function (a, b) { return toDay(b.closedAt) - toDay(a.closedAt); });
+    var openRows = open.map(function (c) {
+      var key = c.jiraKey ? esc(c.jiraKey) : "—";
+      return '<tr class="dt-row-click" data-card="' + esc(c.id) + '"><td>' + key + "</td><td>" + esc(c.title) +
+        "</td><td>" + esc(c.jiraStatus) + "</td><td>" + esc(ticketDisplayOwner(c)) + "</td><td>" +
+        esc(ticketQueueAgeLabel(c)) + "</td></tr>";
+    }).join("");
+    var openTbl = open.length
+      ? '<table class="data-table"><thead><tr><th>Key</th><th>Title</th><th>Jira status</th><th>Owner</th><th>Age</th></tr></thead><tbody>' +
+        openRows + "</tbody></table>"
+      : '<p class="hint">No open linked tickets.</p>';
+    var closedRows = closed.map(function (c) {
+      return '<tr class="dt-row-click" data-card="' + esc(c.id) + '"><td>' + esc(c.jiraKey || "—") + "</td><td>" +
+        esc(c.title) + "</td><td>" + esc(fmt(c.closedAt)) + "</td></tr>";
+    }).join("");
+    var closedBlk = closed.length
+      ? '<details class="project-stage-fold"><summary>Closed (' + closed.length + ")</summary>" +
+        '<table class="data-table"><thead><tr><th>Key</th><th>Title</th><th>Closed</th></tr></thead><tbody>' +
+        closedRows + "</tbody></table></details>"
+      : "";
+    return openTbl + closedBlk;
+  }
+
+  function wireProjectPageStrip(p, root) {
+    wireProjectControls(root);
+    $all("[data-project-menu-btn]", root).forEach(function (btn) {
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        showProjectMenu(btn, p, { omitProjectPage: true });
+      });
+    });
+  }
+
   function renderProject() {
     var p = project(ui.projectId);
     if (!p) {
@@ -3427,7 +3614,6 @@
       render();
       return;
     }
-    var flags = p.notInPlanning ? ' <span class="tbc" style="border-style:solid">Not in Planning</span>' : "";
     var history = (p.changeLog || []);
     var historyHtml = history.length
       ? "<ul class=\"project-history\">" + history.map(function (e) {
@@ -3447,11 +3633,17 @@
       checklistHtml = '<p class="hint">No checklist saved.</p>';
     }
 
-    var backHash = hashForScreen(ui.projectReturn || "board");
-    setHeader(p.name + (p.notInPlanning ? " (not in Planning)" : ""), "Project page (F16)",
+    setHeader(p.name, "Project page (F16)",
       '<button type="button" class="btn btn-ghost btn-icon" id="project-back" data-tip="Back to Work">' + icon("arrow-left") + "</button>" +
       '<button type="button" class="btn btn-ghost" id="reset">Reset the mockup</button>');
     wireResetButton();
+    var pl = p.planning;
+    var planningBody = '<p class="hint">No Planning row in the mockup data.</p>';
+    if (pl) {
+      var hasBar = !!projectRowExtent(pl);
+      planningBody = (hasBar ? "" : '<p class="hint">No dates in Planning yet.</p>') +
+        planningFieldRowsHTML(p) + (hasBar ? projectPlanningBarHTML(p) : "");
+    }
     var danger = "";
     if (p.notInPlanning) {
       danger = '<section class="settings-card danger-zone"><h2>Danger zone</h2><p class="hint">Delete removes the project and its task cards from the mockup. Tickets return to the unlinked queue.</p>' +
@@ -3459,10 +3651,10 @@
     }
     $("#screen").innerHTML =
       '<div class="project-page">' +
-      projectControlsHTML(p, { context: "page" }) +
-      '<section class="settings-card project-stub"><h2>Planning dates</h2><p class="hint">As written beside parsed dates (F06). Not built yet.</p></section>' +
-      '<section class="settings-card project-stub"><h2>All tasks</h2><p class="hint">Includes Live cards no longer on the board (F01). Not built yet.</p></section>' +
-      '<section class="settings-card project-stub"><h2>Linked tickets</h2><p class="hint">Tickets for this system (F05). Not built yet.</p></section>' +
+      projectPageStripHTML(p) +
+      '<section class="settings-card"><h2>Planning dates</h2>' + planningBody + "</section>" +
+      '<section class="settings-card"><h2>All tasks</h2>' + projectTasksTableHTML(p) + "</section>" +
+      '<section class="settings-card"><h2>Linked tickets</h2>' + projectLinkedTicketsHTML(p) + "</section>" +
       '<section class="settings-card"><h2>Project history</h2>' + historyHtml + "</section>" +
       (p.doneChecklist || p.stage === "Completed"
         ? '<section class="settings-card"><h2>Done checklist</h2>' + checklistHtml + "</section>"
@@ -3472,7 +3664,7 @@
     $("#project-back").addEventListener("click", closeProject);
     var pd = $("#project-delete");
     if (pd) pd.addEventListener("click", function () { confirmDeleteProject(p); });
-    wireProjectControls($(".project-page"));
+    wireProjectPageStrip(p, $(".project-page"));
   }
 
   // ---------- My work (F15) ----------
